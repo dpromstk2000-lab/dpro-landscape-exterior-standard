@@ -142,7 +142,7 @@ with sync_playwright() as p:
    pg.locator('#landscapeR13cEntry').click();pg.locator('.r13c-green').click();pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cTour').is_visible()
    assert pg.evaluate("[...document.querySelectorAll('main input,main textarea')].map(x=>x.value)")==before['values']
    if file=='owner.html':
-    for href in ('#ownerDashboard','#ownerCases','#ownerDetail','#ownerEstimate','#ownerCompletion','#ownerFollowup'):
+    for href in pg.locator('#landscapeOwnerSidebar nav a[href^="#"]').evaluate_all('(links)=>links.map(a=>a.getAttribute("href"))'):
      if width<700 and not pg.locator('#landscapeOwnerSidebar').is_visible():pg.locator('#ownerMenuToggle').click()
      pg.locator('#landscapeOwnerSidebar nav a[href="'+href+'"]').click()
      assert pg.evaluate('location.hash')==href,(width,href)
@@ -150,6 +150,22 @@ with sync_playwright() as p:
      assert rect['y']<900 and rect['y']+rect['height']>0,(width,href,rect)
      if width<700:assert not pg.locator('#landscapeOwnerSidebar').is_visible()
     print('Owner actual menu navigation PASS',width,flush=True)
+    # Keep the support entry pinned even when the viewport is short.
+    pg.set_viewport_size({'width':width,'height':500})
+    if width<700 and not pg.locator('#landscapeOwnerSidebar').is_visible():pg.locator('#ownerMenuToggle').click()
+    side=pg.locator('#landscapeOwnerSidebar')
+    nav=side.locator('nav')
+    entry=side.locator('#landscapeR13cEntry')
+    assert nav.evaluate('(el)=>el.scrollHeight>el.clientHeight')
+    before=entry.bounding_box()
+    nav.evaluate('(el)=>{el.scrollTop=el.scrollHeight}')
+    after=entry.bounding_box()
+    assert before==after and after['y']>=0 and after['y']+after['height']<=500,(width,before,after)
+    assert side.evaluate('(el)=>el.scrollTop')==0
+    pg.screenshot(path=str(OUT/f'owner-{width}-short-sidebar.png'))
+    entry.click();assert pg.locator('#landscapeR13cModal').is_visible()
+    pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cModal').is_visible()
+    print('Owner short viewport pinned support PASS',width,flush=True)
    assert not blocked,blocked
    assert not errors,errors
    results.append({'width':width,'file':file,'result':'PASS','blocked':blocked,'errors':errors})
