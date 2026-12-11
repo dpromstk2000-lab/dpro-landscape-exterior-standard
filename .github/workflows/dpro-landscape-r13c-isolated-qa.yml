@@ -1,7 +1,7 @@
 name: DPRO LANDSCAPE R13C isolated QA
 on:
   push:
-    branches: [landscape-r13c-qa]
+    branches: [landscape-r13c-qa, landscape-r13c-sidebar-qa]
   workflow_dispatch:
 permissions:
   contents: read

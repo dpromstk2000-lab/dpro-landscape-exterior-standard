@@ -22,7 +22,24 @@ with sync_playwright() as p:
    ctx.route('**/*',route)
    pg=ctx.new_page();pg.on('pageerror',lambda e:errors.append(str(e)))
    pg.goto(BASE+file);pg.locator('#landscapeR13cEntry').wait_for()
+   if file=='owner.html' and width<700:
+    pg.locator('#ownerMenuToggle').click()
    assert pg.locator('#landscapeR13cEntry:visible').count()==1
+   if file=='owner.html':
+    assert pg.locator('#landscapeOwnerSidebar #landscapeR13cEntry').count()==1
+    assert pg.locator('#landscapeDemoNav #landscapeR13cEntry').count()==0
+    assert pg.locator('#landscapeOwnerSidebar').is_visible()
+    sb=pg.locator('#landscapeOwnerSidebar').bounding_box()
+    en=pg.locator('#landscapeR13cEntry').bounding_box()
+    assert sb['x']==0 and en['y']+en['height']<=sb['y']+sb['height']+1
+    assert sb['y']+sb['height']-en['y']-en['height']<=35
+    for a in pg.locator('#landscapeOwnerSidebar nav a[href^="#"]').all():
+     href=a.get_attribute('href')
+     pg.locator(href).wait_for()
+    if width>=700:
+     content=pg.locator('main').bounding_box()
+     assert content['x']>=sb['width']-1
+    pg.screenshot(path=str(OUT/f'owner-{width}-sidebar.png'))
    assert pg.locator('.topbar a[href="tutorial.html"]:visible,.topbar a[href="guide-center.html"]:visible').count()==0
    if file in ('owner.html','staff.html'):pg.locator('#cases button:first-child').wait_for()
    if file=='owner.html':pg.locator('#detail > h3:first-child').wait_for()
