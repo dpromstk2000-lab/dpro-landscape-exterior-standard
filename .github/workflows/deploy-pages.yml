@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -29,9 +30,34 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
+        id: upload
         uses: actions/upload-pages-artifact@v4
         with:
           path: site
+          name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify uploaded artifact is visible before deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_ID"
+          for attempt in $(seq 1 18); do
+            if matches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" | jq -s --arg name "$ARTIFACT_NAME" '[.[].artifacts[] | select(.name == $name and .expired == false)]'); then
+              if jq -e --arg id "$ARTIFACT_ID" 'length == 1 and (.[0].id | tostring) == $id' <<< "$matches" >/dev/null; then
+                echo "Verified exactly one current-attempt artifact: $ARTIFACT_NAME ($ARTIFACT_ID)"
+                exit 0
+              fi
+            fi
+            echo "Artifact metadata not yet visible (check $attempt/18)"
+            sleep 5
+          done
+          echo "::error::Current-attempt artifact was not uniquely visible; deployment stopped."
+          exit 1
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
