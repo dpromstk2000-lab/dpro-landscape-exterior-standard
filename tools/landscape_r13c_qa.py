@@ -24,8 +24,15 @@ with sync_playwright() as p:
    pg.goto(BASE+file);pg.locator('#landscapeR13cEntry').wait_for()
    assert pg.locator('#landscapeR13cEntry:visible').count()==1
    assert pg.locator('.topbar a[href="tutorial.html"]:visible,.topbar a[href="guide-center.html"]:visible').count()==0
-   pg.locator('#landscapeR13cEntry').click()
+   if file in ('owner.html','staff.html'):pg.locator('#cases button:first-child').wait_for()
+   if file=='owner.html':pg.locator('#detail > h3:first-child').wait_for()
+   if file=='staff.html':pg.locator('#work > h3:first-child').wait_for()
+   if file=='customer.html':pg.locator('#approval > :first-child').wait_for()
+   if file=='system-check.html':pg.locator('#checks .card').first.wait_for()
+   if file=='index.html':pg.locator('#message').fill('R13C QA 入力保持テスト（架空）')
+   pg.locator('#landscapeR13cEntry').scroll_into_view_if_needed()
    before=pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:document.querySelector('main').innerHTML})")
+   pg.locator('#landscapeR13cEntry').click()
    assert pg.locator('#landscapeR13cModal').is_visible()
    assert pg.locator('.r13c-cards>*').count()==3
    cards=pg.locator('.r13c-cards>*').all()
@@ -39,7 +46,9 @@ with sync_playwright() as p:
    pg.screenshot(path=str(OUT/f'{file}-{width}-modal.png'))
    pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cModal').is_visible()
    assert pg.locator('#landscapeR13cEntry').evaluate('(el)=>document.activeElement===el')
-   assert pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:document.querySelector('main').innerHTML})")==before
+   pg.wait_for_timeout(120)
+   after=pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:document.querySelector('main').innerHTML})")
+   assert after==before,(file,width,[(k,before[k],after[k]) for k in before if before[k]!=after[k]])
    pg.locator('#landscapeR13cEntry').click()
    with ctx.expect_page() as info: pg.locator('.r13c-blue').click()
    guide=info.value;guide.wait_for_load_state();assert guide.locator('[data-role="'+role+'"][aria-pressed=true]').count()==1
@@ -101,6 +110,7 @@ with sync_playwright() as p:
    assert abs(pg.evaluate('scrollY')-before_scroll)<=1,(file,width,'restore')
    assert pg.locator('.landscape-r13c-highlight').count()==0
    pg.locator('#landscapeR13cEntry').click();pg.locator('.r13c-green').click();pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cTour').is_visible()
+   assert pg.evaluate("[...document.querySelectorAll('main input,main textarea')].map(x=>x.value)")==before['values']
    assert not blocked,blocked
    assert not errors,errors
    results.append({'width':width,'file':file,'result':'PASS','blocked':blocked,'errors':errors})
