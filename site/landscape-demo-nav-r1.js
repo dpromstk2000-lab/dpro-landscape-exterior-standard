@@ -11,9 +11,9 @@ const st=document.createElement('style');st.textContent="#landscapeR13cModal{box
 const entry=document.createElement('button');entry.type='button';entry.id='landscapeR13cEntry';entry.textContent='操作サポート';(n.id==='landscapeDemoNav'?n.querySelector('div'):n).append(entry);
 if(file==='owner.html'&&window.top===window.self){
  const side=document.createElement('aside');side.id='landscapeOwnerSidebar';side.setAttribute('aria-label','管理者業務メニュー');
- side.innerHTML='<div class="owner-side-brand"><strong>DPRO 造園・外構</strong><small>管理者コンソール</small></div><nav aria-label="業務メニュー"><a href="#ownerDashboard">ダッシュボード</a><a href="#ownerCases">案件一覧</a><a href="#ownerDetail">現場カルテ</a><a href="#ownerEstimate">見積確認</a><a href="#ownerCompletion">完了確認</a><a href="#ownerFollowup">季節アフター</a><a href="system-check.html">System Check</a></nav><div class="owner-side-footer"></div>';
+ side.innerHTML='<div class="owner-side-brand"><strong>DPRO 造園・外構</strong><small>管理者コンソール</small></div><nav aria-label="業務メニュー"><a href="#ownerDashboard">ダッシュボード</a><a href="#ownerCases">案件一覧・検索</a><a href="#ownerDetail">現場カルテ</a><a href="#ownerEstimate">見積確認</a><a href="#ownerCompletion">完了確認</a><a href="#ownerFollowup">季節アフター</a><a href="#ownerOperations">現調・見積・予定登録</a><a href="system-check.html">System Check</a></nav><div class="owner-side-footer"></div>';
  document.body.prepend(side);document.body.classList.add('landscape-owner-layout');
- side.querySelector('.owner-side-footer').append(entry);
+ if(cfg?.demo===true){const a=document.createElement('a');a.href='#ownerDirectory';a.textContent='顧客・相談・案件登録（DEMO）';side.querySelector('nav').insertBefore(a,side.querySelector('nav a[href="#ownerCases"]'));}side.querySelector('.owner-side-footer').append(entry);
  const topbar=document.querySelector('.topbar');
  const toggle=document.createElement('button');toggle.type='button';toggle.id='ownerMenuToggle';toggle.textContent='業務メニュー';toggle.setAttribute('aria-controls',side.id);toggle.setAttribute('aria-expanded','false');topbar.append(toggle);
  function closeMenu(){side.classList.remove('is-open');toggle.setAttribute('aria-expanded','false');}
