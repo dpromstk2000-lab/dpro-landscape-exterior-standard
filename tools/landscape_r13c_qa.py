@@ -21,7 +21,7 @@ with sync_playwright() as p:
     r.fulfill(path=str(path),content_type=mimetypes.guess_type(str(path))[0] or 'application/octet-stream')
    ctx.route('**/*',route)
    pg=ctx.new_page();pg.on('pageerror',lambda e:errors.append(str(e)))
-   pg.goto(BASE+file);pg.locator('#landscapeR13cEntry').wait_for()
+   pg.goto(BASE+file);pg.locator('#landscapeR13cEntry').wait_for(state='attached')
    if file=='owner.html' and width<700:
     pg.locator('#ownerMenuToggle').click()
    assert pg.locator('#landscapeR13cEntry:visible').count()==1
@@ -35,7 +35,7 @@ with sync_playwright() as p:
     assert sb['y']+sb['height']-en['y']-en['height']<=35
     for a in pg.locator('#landscapeOwnerSidebar nav a[href^="#"]').all():
      href=a.get_attribute('href')
-     pg.locator(href).wait_for()
+     pg.locator(href).wait_for(state='attached')
     if width>=700:
      content=pg.locator('main').bounding_box()
      assert content['x']>=sb['width']-1
@@ -127,6 +127,7 @@ with sync_playwright() as p:
    assert not pg.locator('#landscapeR13cTour').is_visible()
    assert abs(pg.evaluate('scrollY')-before_scroll)<=1,(file,width,'restore')
    assert pg.locator('.landscape-r13c-highlight').count()==0
+   if file=='owner.html' and width<700:pg.locator('#ownerMenuToggle').click()
    pg.locator('#landscapeR13cEntry').click();pg.locator('.r13c-green').click();pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cTour').is_visible()
    assert pg.evaluate("[...document.querySelectorAll('main input,main textarea')].map(x=>x.value)")==before['values']
    assert not blocked,blocked
