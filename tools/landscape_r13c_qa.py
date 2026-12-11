@@ -25,12 +25,21 @@ with sync_playwright() as p:
    assert pg.locator('#landscapeR13cEntry:visible').count()==1
    assert pg.locator('.topbar a[href="tutorial.html"]:visible,.topbar a[href="guide-center.html"]:visible').count()==0
    pg.locator('#landscapeR13cEntry').click()
+   before=pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:document.querySelector('main').innerHTML})")
    assert pg.locator('#landscapeR13cModal').is_visible()
    assert pg.locator('.r13c-cards>*').count()==3
+   cards=pg.locator('.r13c-cards>*').all()
+   assert [c.locator('b').inner_text() for c in cards]==['役割別操作ガイド','体験型チュートリアル','印刷用操作マニュアル']
+   assert [c.evaluate("(el)=>getComputedStyle(el).backgroundColor") for c in cards]==['rgb(243, 248, 255)','rgb(247, 252, 248)','rgb(255, 251, 242)']
+   rects=[c.bounding_box() for c in cards]
+   assert (rects[0]['y']==rects[1]['y']==rects[2]['y']) if width>=650 else (rects[0]['y']<rects[1]['y']<rects[2]['y'])
+   assert pg.locator('#landscapeR13cEntry').evaluate("(el)=>el.parentElement.lastElementChild===el")
    box=pg.locator('#landscapeR13cModal').bounding_box()
    assert box['x']>=0 and box['x']+box['width']<=width+1
    pg.screenshot(path=str(OUT/f'{file}-{width}-modal.png'))
    pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cModal').is_visible()
+   assert pg.locator('#landscapeR13cEntry').evaluate('(el)=>document.activeElement===el')
+   assert pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:document.querySelector('main').innerHTML})")==before
    pg.locator('#landscapeR13cEntry').click()
    with ctx.expect_page() as info: pg.locator('.r13c-blue').click()
    guide=info.value;guide.wait_for_load_state();assert guide.locator('[data-role="'+role+'"][aria-pressed=true]').count()==1
@@ -38,7 +47,7 @@ with sync_playwright() as p:
     for b in guide.locator('[data-idx]').all():b.click()
    else:
     for i in range(guide.locator('#pick option').count()):guide.locator('#pick').select_option(str(i))
-   guide.close()
+   guide.locator('#closeTab').click();assert guide.is_closed()
    with ctx.expect_page() as info: pg.locator('.r13c-yellow').click()
    pr=info.value;pr.wait_for_load_state();assert pr.locator('[data-role="'+role+'"][aria-pressed=true]').count()==1
    if width==1440 and file!='system-check.html':
@@ -50,7 +59,12 @@ with sync_playwright() as p:
       for page in doc:
        assert abs(page.rect.width-595.28)<3 and abs(page.rect.height-841.89)<3
        assert len(page.get_text().strip())>10
-   pr.close()
+      text=''.join(page.get_text() for page in doc).replace(' ','').replace('\n','')
+      headings=pr.locator('#paper h3').all_text_contents()
+      for heading in headings:
+       assert heading.replace(' ','') in text,(role,mode,heading)
+   pr.locator('#closeTab').click();assert pr.is_closed()
+   before_scroll=pg.evaluate('scrollY')
    pg.locator('.r13c-green').click()
    assert pg.locator('#landscapeR13cTour').is_visible()
    assert len(ctx.pages)==1
@@ -58,9 +72,35 @@ with sync_playwright() as p:
     nxt=pg.locator('[data-t=next]');nxt.wait_for()
     pg.wait_for_function("!document.querySelector('[data-t=next]').disabled")
     assert pg.locator('.landscape-r13c-highlight').count()==1
+    pg.wait_for_timeout(180)
+    target=pg.locator('.landscape-r13c-highlight').bounding_box();panel=pg.locator('#landscapeR13cTour').bounding_box()
+    overlap=max(0,min(target['x']+target['width'],panel['x']+panel['width'])-max(target['x'],panel['x']))*max(0,min(target['y']+target['height'],panel['y']+panel['height'])-max(target['y'],panel['y']))
+    assert overlap==0,(file,width,i,target,panel,overlap)
+    assert panel['x']>=0 and panel['y']>=0 and panel['x']+panel['width']<=width+1 and panel['y']+panel['height']<=900+1,(file,width,panel)
+    assert nxt.is_visible()
+    pg.screenshot(path=str(OUT/f'{file}-{width}-step{i+1}.png'))
+    if i==0:
+     handle=pg.locator('#landscapeR13cDrag').bounding_box()
+     hx=handle['x']+handle['width']/2;hy=handle['y']+handle['height']/2
+     dy=60 if panel['y']+panel['height']+65<900 else -60
+     if width<500:
+      cdp=ctx.new_cdp_session(pg)
+      cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':hx,'y':hy}]})
+      cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':hx,'y':hy+dy}]})
+      cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
+      cdp.detach()
+     else:
+      pg.mouse.move(hx,hy);pg.mouse.down();pg.mouse.move(hx,hy+dy,steps=5);pg.mouse.up()
+     moved=pg.locator('#landscapeR13cTour').bounding_box()
+     assert abs(moved['y']-panel['y'])>10,(file,width,panel,moved)
+     pg.locator('[data-t=retry]').click()
+     pg.wait_for_function("!document.querySelector('[data-t=next]').disabled")
     label=nxt.inner_text();nxt.click()
     if label=='完了':break
    assert not pg.locator('#landscapeR13cTour').is_visible()
+   assert abs(pg.evaluate('scrollY')-before_scroll)<=1,(file,width,'restore')
+   assert pg.locator('.landscape-r13c-highlight').count()==0
+   pg.locator('#landscapeR13cEntry').click();pg.locator('.r13c-green').click();pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cTour').is_visible()
    assert not blocked,blocked
    assert not errors,errors
    results.append({'width':width,'file':file,'result':'PASS','blocked':blocked,'errors':errors})
