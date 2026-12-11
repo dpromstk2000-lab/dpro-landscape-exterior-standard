@@ -122,6 +122,15 @@ with sync_playwright() as p:
   expect(pg.locator('#maintenanceList')).to_contain_text('定期維持管理UI')
   expect(pg.locator('#costList')).to_contain_text('資材UI')
   pg.screenshot(path=str(OUT/f'body-planning-{width}.png'),full_page=True)
+  fill('companyForm','name','架空造園UI');fill('companyForm','phone','00000000000')
+  submit('companyForm','#settingsNotice')
+  fill('staffForm','name','架空担当UI');fill('staffForm','job','剪定')
+  submit('staffForm','#settingsNotice')
+  expect(pg.locator('#staffDirectory input[name=name]').last).to_have_value('架空担当UI')
+  expect(pg.locator('#scheduleForm select[name=assign]')).to_contain_text('架空担当UI')
+  pg.reload()
+  expect(pg.locator('#companyForm [name=name]')).to_have_value('架空造園UI')
+  expect(pg.locator('#staffDirectory input[name=name]').last).to_have_value('架空担当UI')
   assert not blocked,blocked
   assert not errors,errors
   print(f'BODY UI E2E PASS {width}px; no real network',flush=True)

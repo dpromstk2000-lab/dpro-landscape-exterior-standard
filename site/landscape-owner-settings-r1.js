@@ -1,0 +1,14 @@
+import{api,isDemo,esc,show}from'./app-core.js';
+const $=id=>document.getElementById(id);
+const post=(path,body)=>api(path,{role:'owner',method:'POST',body});
+function bind(form,out,fn){form.onsubmit=async e=>{e.preventDefault();const b=form.querySelector('[type=submit]');if(b.disabled)return;b.disabled=true;try{await fn(new FormData(form));show(out,'保存しました。')}catch(err){show(out,'保存できません：'+err.message,'error')}finally{b.disabled=false}}}
+export async function initSettings(reload){
+ if(!isDemo())return;
+ const root=$('ownerSettings');root.hidden=false;
+ root.innerHTML='<h2>会社設定・スタッフ管理</h2><p class="muted">架空データ専用。ここで登録したスタッフは予定割当の台帳です。実アカウント発行・認証・LINE連携は行いません。現場スタッフDEMOは既存の1名で体験します。</p><div id="settingsNotice" hidden aria-live="polite"></div><div class="grid grid-2"><form id="companyForm"><h3>会社情報</h3><label>会社名<input name="name" maxlength="100" required></label><label>電話番号（架空）<input name="phone" maxlength="20" type="tel"></label><label>所在地（架空）<input name="address" maxlength="200"></label><label>営業時間・定休日の案内<input name="hours" maxlength="100"></label><button type="submit">会社情報を保存</button></form><form id="staffForm"><h3>スタッフ登録</h3><label>氏名（架空）<input name="name" maxlength="80" required></label><label>担当業務<input name="job" maxlength="80" required></label><button type="submit">スタッフを登録</button></form></div><h3 style="margin-top:16px">スタッフ台帳</h3><div class="list" id="staffDirectory"></div>';
+ const out=$('settingsNotice'),company=$('companyForm'),staff=$('staffForm');
+ async function refresh(){const d=await api('/owner-settings',{role:'owner'});for(const name of ['name','phone','address','hours'])company.elements[name].value=d.company[name]||'';const list=$('staffDirectory');list.replaceChildren();for(const x of d.staff){const form=document.createElement('form');form.className='item';form.dataset.staffId=x.id;form.innerHTML='<label>氏名<input name="name" maxlength="80" required></label><label>担当業務<input name="job" maxlength="80" required></label><label>状態<select name="active"><option value="true">稼働中</option><option value="false">停止</option></select></label><button type="submit">スタッフ情報を保存</button>';form.elements.name.value=x.name;form.elements.job.value=x.job;form.elements.active.value=String(x.active);if(x.id==='demo-staff-001'){form.elements.active.disabled=true;const p=document.createElement('small');p.textContent='既存スタッフDEMO用のため停止できません。';form.append(p)}bind(form,out,async f=>{await post('/owner-staff/'+encodeURIComponent(x.id),{name:f.get('name'),job:f.get('job'),active:x.id==='demo-staff-001'?true:f.get('active')==='true'});await refresh();await reload()});list.append(form)}}
+ bind(company,out,async f=>{await post('/owner-settings',Object.fromEntries(f));await refresh()});
+ bind(staff,out,async f=>{await post('/owner-staff',Object.fromEntries(f));staff.reset();await refresh();await reload()});
+ try{await refresh()}catch(e){show(out,'設定読込失敗：'+e.message,'error')}
+}
