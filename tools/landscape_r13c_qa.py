@@ -1,10 +1,21 @@
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, Error
 import mimetypes, json, fitz
 ROOT=Path('site').resolve()
 OUT=Path('landscape-r13c-evidence');OUT.mkdir(exist_ok=True)
 BASE='https://dpromstk2000-lab.github.io/dpro-landscape-exterior-standard/'
 results=[]
+def close_child(child,parent):
+ assert not child.is_closed() and not parent.is_closed()
+ try:
+  with child.expect_event('close',timeout=10000):
+   try:child.locator('#closeTab').click()
+   except Error as exc:
+    if not child.is_closed() or 'Target page, context or browser has been closed' not in str(exc):raise
+ except Error:
+  if not child.is_closed():raise
+ assert child.is_closed() and not parent.is_closed()
+ assert len(parent.context.pages)==1
 with sync_playwright() as p:
  browser=p.chromium.launch()
  for width in (1440,768,390,320):
@@ -74,7 +85,7 @@ with sync_playwright() as p:
     for b in guide.locator('[data-idx]').all():b.click()
    else:
     for i in range(guide.locator('#pick option').count()):guide.locator('#pick').select_option(str(i))
-   guide.locator('#closeTab').click();assert guide.is_closed()
+   close_child(guide,pg)
    with ctx.expect_page() as info: pg.locator('.r13c-yellow').click()
    pr=info.value;pr.wait_for_load_state();assert pr.locator('[data-role="'+role+'"][aria-pressed=true]').count()==1
    if width==1440 and file!='system-check.html':
@@ -90,7 +101,7 @@ with sync_playwright() as p:
       headings=pr.locator('#paper h3').all_text_contents()
       for heading in headings:
        assert heading.replace(' ','') in text,(role,mode,heading)
-   pr.locator('#closeTab').click();assert pr.is_closed()
+   close_child(pr,pg)
    before_scroll=pg.evaluate('scrollY')
    pg.locator('.r13c-green').click()
    assert pg.locator('#landscapeR13cTour').is_visible()
@@ -130,6 +141,15 @@ with sync_playwright() as p:
    if file=='owner.html' and width<700:pg.locator('#ownerMenuToggle').click()
    pg.locator('#landscapeR13cEntry').click();pg.locator('.r13c-green').click();pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cTour').is_visible()
    assert pg.evaluate("[...document.querySelectorAll('main input,main textarea')].map(x=>x.value)")==before['values']
+   if file=='owner.html':
+    for href in ('#ownerDashboard','#ownerCases','#ownerDetail','#ownerEstimate','#ownerCompletion','#ownerFollowup'):
+     if width<700 and not pg.locator('#landscapeOwnerSidebar').is_visible():pg.locator('#ownerMenuToggle').click()
+     pg.locator('#landscapeOwnerSidebar nav a[href="'+href+'"]').click()
+     assert pg.evaluate('location.hash')==href,(width,href)
+     rect=pg.locator(href).bounding_box()
+     assert rect['y']<900 and rect['y']+rect['height']>0,(width,href,rect)
+     if width<700:assert not pg.locator('#landscapeOwnerSidebar').is_visible()
+    print('Owner actual menu navigation PASS',width,flush=True)
    assert not blocked,blocked
    assert not errors,errors
    results.append({'width':width,'file':file,'result':'PASS','blocked':blocked,'errors':errors})
