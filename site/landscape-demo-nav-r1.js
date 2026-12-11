@@ -20,7 +20,7 @@ if(file==='owner.html'&&window.top===window.self){
  toggle.onclick=()=>{const open=side.classList.toggle('is-open');toggle.setAttribute('aria-expanded',String(open));};
  side.querySelectorAll('nav a').forEach(a=>a.addEventListener('click',()=>{closeMenu();}));
  /* Keep drawer open while support dialog is shown so focus returns to its actual trigger. */
- document.addEventListener('keydown',e=>{if(e.key==='Escape'&&side.classList.contains('is-open')){closeMenu();toggle.focus();}});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&side.classList.contains('is-open')&&!modal.open){closeMenu();toggle.focus();}});
  const ownerCss=document.createElement('style');
  ownerCss.textContent=`
  .landscape-owner-layout{--owner-side:220px;padding-left:var(--owner-side)}
