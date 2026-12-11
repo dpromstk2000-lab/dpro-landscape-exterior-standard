@@ -43,6 +43,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
       - run: python tools/landscape_r13c_qa.py
+      - run: python tools/landscape_body_r1_browser.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
