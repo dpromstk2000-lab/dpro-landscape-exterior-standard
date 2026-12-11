@@ -31,7 +31,7 @@ with sync_playwright() as p:
    if file=='system-check.html':pg.locator('#checks .card').first.wait_for()
    if file=='index.html':pg.locator('#message').fill('R13C QA 入力保持テスト（架空）')
    pg.locator('#landscapeR13cEntry').scroll_into_view_if_needed()
-   before=pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:document.querySelector('main').innerHTML})")
+   before=pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:(()=>{const c=document.querySelector('main').cloneNode(true);c.querySelectorAll('[style]').forEach(e=>{if(!e.getAttribute('style').trim())e.removeAttribute('style')});return c.innerHTML})()})")
    pg.locator('#landscapeR13cEntry').click()
    assert pg.locator('#landscapeR13cModal').is_visible()
    assert pg.locator('.r13c-cards>*').count()==3
@@ -47,8 +47,9 @@ with sync_playwright() as p:
    pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cModal').is_visible()
    assert pg.locator('#landscapeR13cEntry').evaluate('(el)=>document.activeElement===el')
    pg.wait_for_timeout(120)
-   after=pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:document.querySelector('main').innerHTML})")
+   after=pg.evaluate("({url:location.href,scroll:scrollY,values:[...document.querySelectorAll('main input,main textarea')].map(x=>x.value),body:(()=>{const c=document.querySelector('main').cloneNode(true);c.querySelectorAll('[style]').forEach(e=>{if(!e.getAttribute('style').trim())e.removeAttribute('style')});return c.innerHTML})()})")
    assert after==before,(file,width,[(k,before[k],after[k]) for k in before if before[k]!=after[k]])
+   print('Modal state PASS',file,width,flush=True)
    pg.locator('#landscapeR13cEntry').click()
    with ctx.expect_page() as info: pg.locator('.r13c-blue').click()
    guide=info.value;guide.wait_for_load_state();assert guide.locator('[data-role="'+role+'"][aria-pressed=true]').count()==1
@@ -114,6 +115,8 @@ with sync_playwright() as p:
    assert not blocked,blocked
    assert not errors,errors
    results.append({'width':width,'file':file,'result':'PASS','blocked':blocked,'errors':errors})
+   (OUT/'results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
+   print('Complete surface PASS',file,width,flush=True)
    ctx.close()
  browser.close()
 (OUT/'results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
