@@ -1,7 +1,7 @@
 name: LANDSCAPE BODY R1 isolated QA
 on:
   push:
-    branches: [landscape-body-r1-qa]
+    branches: [landscape-body-r1-qa, landscape-body-r4-view-qa]
   workflow_dispatch:
 permissions:
   contents: read
