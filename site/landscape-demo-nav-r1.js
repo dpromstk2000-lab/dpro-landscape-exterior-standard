@@ -11,9 +11,9 @@ const st=document.createElement('style');st.textContent="#landscapeR13cModal{box
 const entry=document.createElement('button');entry.type='button';entry.id='landscapeR13cEntry';entry.textContent='操作サポート';(n.id==='landscapeDemoNav'?n.querySelector('div'):n).append(entry);
 if(file==='owner.html'&&window.top===window.self){
  const side=document.createElement('aside');side.id='landscapeOwnerSidebar';side.setAttribute('aria-label','管理者業務メニュー');
- side.innerHTML='<div class="owner-side-brand"><strong>DPRO 造園・外構</strong><small>管理者コンソール</small></div><nav aria-label="業務メニュー"><a href="#ownerDashboard">ダッシュボード</a><a href="#ownerCases">案件一覧</a><a href="#ownerDetail">現場カルテ</a><a href="#ownerEstimate">見積確認</a><a href="#ownerCompletion">完了確認</a><a href="#ownerFollowup">季節アフター</a><a href="system-check.html">System Check</a></nav><div class="owner-side-footer"></div>';
+ side.innerHTML='<div class="owner-side-brand"><strong>DPRO 造園・外構</strong><small>管理者コンソール</small></div><nav aria-label="業務メニュー"><a href="#ownerDashboard">ダッシュボード</a><a href="#ownerCases">案件一覧・検索</a><a href="#ownerDetail">現場カルテ</a><a href="#ownerEstimate">見積確認</a><a href="#ownerCompletion">完了確認</a><a href="#ownerFollowup">季節アフター</a><a href="#ownerOperations">現調・見積・予定登録</a><a href="system-check.html">System Check</a></nav><div class="owner-side-footer"></div>';
  document.body.prepend(side);document.body.classList.add('landscape-owner-layout');
- side.querySelector('.owner-side-footer').append(entry);
+ if(cfg?.demo===true){const a=document.createElement('a');a.href='#ownerDirectory';a.textContent='顧客・相談・案件登録（DEMO）';side.querySelector('nav').insertBefore(a,side.querySelector('nav a[href="#ownerCases"]'));for(const [id,label] of [['ownerPlanning','施工カレンダー（DEMO）'],['ownerRecurringCost','定期管理・原価（DEMO）'],['ownerSettings','会社設定・スタッフ（DEMO）']]){const link=document.createElement('a');link.href='#'+id;link.textContent=label;side.querySelector('nav').insertBefore(link,side.querySelector('nav a[href="system-check.html"]'));}}side.querySelector('.owner-side-footer').append(entry);
  const topbar=document.querySelector('.topbar');
  const toggle=document.createElement('button');toggle.type='button';toggle.id='ownerMenuToggle';toggle.textContent='業務メニュー';toggle.setAttribute('aria-controls',side.id);toggle.setAttribute('aria-expanded','false');topbar.append(toggle);
  function closeMenu(){side.classList.remove('is-open');toggle.setAttribute('aria-expanded','false');}
@@ -24,10 +24,10 @@ if(file==='owner.html'&&window.top===window.self){
  const ownerCss=document.createElement('style');
  ownerCss.textContent=`
  .landscape-owner-layout{--owner-side:220px;padding-left:var(--owner-side)}
- #landscapeOwnerSidebar{position:fixed;inset:0 auto 0 0;width:var(--owner-side);z-index:40;display:flex;flex-direction:column;background:#0d3028;color:#fff;padding:18px 12px;gap:18px;overflow:auto}
- .owner-side-brand{display:grid;gap:5px;padding:6px 5px 15px;border-bottom:1px solid #ffffff30}.owner-side-brand strong{font-size:17px}.owner-side-brand small{color:#c5e0d5;font-size:13px}
- #landscapeOwnerSidebar nav{display:grid;gap:5px}#landscapeOwnerSidebar nav a{padding:12px 10px;min-height:44px;display:flex;align-items:center;color:#fff;text-decoration:none;border-radius:8px;font-weight:700;font-size:16px}#landscapeOwnerSidebar nav a:hover,#landscapeOwnerSidebar nav a:focus-visible{background:#28594c;outline:2px solid #b4ded0}
- .owner-side-footer{margin-top:auto;padding-top:16px;border-top:1px solid #ffffff30}#landscapeOwnerSidebar #landscapeR13cEntry{width:100%;font-size:16px}
+ #landscapeOwnerSidebar{position:fixed;inset:0 auto 0 0;width:var(--owner-side);z-index:40;display:flex;flex-direction:column;background:#0d3028;color:#fff;padding:18px 12px;gap:12px;overflow:hidden}
+ .owner-side-brand{flex:0 0 auto;display:grid;gap:5px;padding:6px 5px 15px;border-bottom:1px solid #ffffff30}.owner-side-brand strong{font-size:17px}.owner-side-brand small{color:#c5e0d5;font-size:13px}
+ #landscapeOwnerSidebar nav{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;display:grid;align-content:start;gap:5px;scrollbar-width:thin;scroll-padding:6px}#landscapeOwnerSidebar nav a{padding:12px 10px;min-height:44px;display:flex;align-items:center;color:#fff;text-decoration:none;border-radius:8px;font-weight:700;font-size:16px}#landscapeOwnerSidebar nav a:hover,#landscapeOwnerSidebar nav a:focus-visible{background:#28594c;outline:2px solid #b4ded0}
+ .owner-side-footer{flex:0 0 auto;margin-top:auto;padding-top:12px;border-top:1px solid #ffffff30}#landscapeOwnerSidebar #landscapeR13cEntry{width:100%;font-size:16px}
  .landscape-owner-layout .topbar{position:relative}.landscape-owner-layout .wrap{max-width:1500px;padding:24px}.landscape-owner-layout #landscapeDemoNav{padding:12px 18px}.landscape-owner-layout #landscapeDemoNav a{font-size:14px}
  .landscape-owner-layout [id^="owner"]{scroll-margin-top:16px}#ownerMenuToggle{display:none}
  @media(min-width:700px) and (max-width:1023px){.landscape-owner-layout{--owner-side:190px}.landscape-owner-layout .wrap{padding:16px}.landscape-owner-layout .grid-2{grid-template-columns:1fr}.landscape-owner-layout .grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}}
