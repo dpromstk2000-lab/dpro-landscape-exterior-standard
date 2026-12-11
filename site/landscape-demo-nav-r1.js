@@ -1,5 +1,5 @@
 (()=>{'use strict';
-const cfg=window.DPRO_LANDSCAPE_CONFIG, file=location.pathname.split('/').pop()||'index.html', roles={'owner.html':'owner','staff.html':'staff','customer.html':'customer','index.html':'public','system-check.html':'owner'};
+const cfg=window.DPRO_LANDSCAPE_CONFIG, entryFile=location.pathname.split('/').pop()||'index.html', file=entryFile==='owner-r4-20261212.html'?'owner.html':entryFile, roles={'owner.html':'owner','staff.html':'staff','customer.html':'customer','index.html':'public','system-check.html':'owner'};
 const role=roles[file],base='https://dpromstk2000-lab.github.io/dpro-landscape-exterior-standard/',data=window.LANDSCAPE_R13C_DATA;
 if(!role||!data||document.getElementById('landscapeR13cEntry'))return;
 const safe=cfg?.demo===true&&cfg.systemId==='dpro_landscape_exterior'&&location.origin===new URL(base).origin&&location.pathname.startsWith(new URL(base).pathname)&&window.top===window.self;
@@ -32,7 +32,7 @@ if(file==='owner.html'&&window.top===window.self){
   const sync=()=>navigate(location.hash.slice(1),{historyEntry:false,scroll:true});
   window.addEventListener('popstate',sync);window.addEventListener('hashchange',sync);
   const initial=location.hash.slice(1);view(map[initial]||'dashboard',map[initial]?initial:'ownerDashboard');
-  document.querySelector('#ownerDashboardLinks').hidden=false;
+  document.querySelector('#ownerDashboardLinks').hidden=false;const release=document.getElementById('ownerUiRelease');if(release){release.hidden=false;release.textContent='BODY R4｜業務別表示';}
  }
  /* Keep drawer open while support dialog is shown so focus returns to its actual trigger. */
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&side.classList.contains('is-open')&&!modal.open){closeMenu();toggle.focus();}});

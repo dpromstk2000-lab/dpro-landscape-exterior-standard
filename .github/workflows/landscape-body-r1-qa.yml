@@ -1,7 +1,7 @@
 name: LANDSCAPE BODY R1 isolated QA
 on:
   push:
-    branches: [landscape-body-r1-qa, landscape-body-r4-view-qa]
+    branches: [landscape-body-r1-qa, landscape-body-r4-view-qa, landscape-body-r4-cache-qa]
   workflow_dispatch:
 permissions:
   contents: read
@@ -85,6 +85,7 @@ jobs:
           PY
       - run: python -m playwright install --with-deps chromium
       - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+      - run: python tools/prepare_landscape_r4_pages.py
       - run: python tools/landscape_r13c_qa.py
       - run: python tools/landscape_body_r1_browser.py
       - uses: actions/upload-artifact@v4

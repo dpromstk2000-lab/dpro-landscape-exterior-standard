@@ -155,6 +155,17 @@ with sync_playwright() as p:
   # Browser back/forward and direct business link retain correct view.
   view('ownerDashboard');view('ownerPlanning');pg.go_back();expect(pg.locator('#ownerDashboard')).to_be_visible();pg.go_forward();expect(pg.locator('#ownerPlanning')).to_be_visible()
   goto('owner.html#ownerSettings');expect(pg.locator('#ownerSettings')).to_be_visible();assert not pg.locator('#ownerDirectory').is_visible()
+  goto('owner-r4-20261212.html')
+  expect(pg.locator('#ownerUiRelease')).to_have_text('BODY R4｜業務別表示')
+  expect(pg.locator('#ownerDashboardLinks')).to_be_visible()
+  assert not pg.locator('#ownerDirectory').is_visible()
+  view('ownerSettings')
+  expect(pg.locator('#companyForm [name=name]')).to_have_value('架空造園UI')
+  if width<700:pg.locator('#ownerMenuToggle').click()
+  pg.locator('#landscapeR13cEntry').click()
+  expect(pg.locator('#landscapeR13cModal')).to_be_visible()
+  pg.keyboard.press('Escape')
+  print(f'R4 fresh URL and versioned assets PASS {width}px',flush=True)
   assert not blocked,blocked
   assert not errors,errors
   print(f'BODY UI E2E PASS {width}px; no real network',flush=True)

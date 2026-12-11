@@ -6,6 +6,8 @@ on:
     paths:
       - 'site/**'
       - '.github/workflows/deploy-pages.yml'
+      - 'tools/prepare_landscape_r4_pages.py'
+      - 'tools/verify_landscape_r4_public.py'
   workflow_dispatch:
 
 permissions:
@@ -27,6 +29,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Prepare versioned R4 owner entry
+        run: python3 tools/prepare_landscape_r4_pages.py
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
@@ -61,3 +65,6 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify actual published R4 files (read only)
+        timeout-minutes: 4
+        run: python3 tools/verify_landscape_r4_public.py
