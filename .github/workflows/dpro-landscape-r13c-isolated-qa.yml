@@ -1,4 +1,4 @@
-name: DPRO LANDSCAPE R13C isolated QA
+name: DPRO LANDSCAPE R13C public verification
 on:
   push:
     branches: [landscape-r13c-qa]
@@ -18,9 +18,11 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
       - run: node --check site/landscape-demo-nav-r1.js && node --check site/landscape-support-data-r13c.js
-      - run: python tools/landscape_r13c_qa.py
+      - run: python tools/landscape_r13c_public_qa.py
+        env:
+          DPRO_R13C_LIVE: '1'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: landscape-r13c-evidence
+          name: landscape-r13c-public-evidence
           path: landscape-r13c-evidence/
