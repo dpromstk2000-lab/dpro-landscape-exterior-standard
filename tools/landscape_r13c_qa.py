@@ -52,8 +52,11 @@ with sync_playwright() as p:
      assert content['x']>=sb['width']-1
     pg.screenshot(path=str(OUT/f'owner-{width}-sidebar.png'))
    assert pg.locator('.topbar a[href="tutorial.html"]:visible,.topbar a[href="guide-center.html"]:visible').count()==0
-   if file in ('owner.html','staff.html'):pg.locator('#cases button:first-child').wait_for()
-   if file=='owner.html':pg.locator('#detail > h3:first-child').wait_for()
+   if file=='staff.html':pg.locator('#cases button:first-child').wait_for()
+   if file=='owner.html':
+    pg.locator('#detail > h3:first-child').wait_for(state='attached')
+    assert pg.locator('main').get_attribute('data-owner-view')=='dashboard'
+    assert pg.locator('#ownerDashboard').is_visible() and not pg.locator('#ownerDirectory').is_visible() and not pg.locator('#ownerSettings').is_visible()
    if file=='staff.html':pg.locator('#work > h3:first-child').wait_for()
    if file=='customer.html':pg.locator('#approval > :first-child').wait_for()
    if file=='system-check.html':pg.locator('#checks .card').first.wait_for()
@@ -137,6 +140,7 @@ with sync_playwright() as p:
     if label=='完了':break
    assert not pg.locator('#landscapeR13cTour').is_visible()
    assert abs(pg.evaluate('scrollY')-before_scroll)<=1,(file,width,'restore')
+   if file=='owner.html':assert pg.locator('main').get_attribute('data-owner-view')=='dashboard'
    assert pg.locator('.landscape-r13c-highlight').count()==0
    if file=='owner.html' and width<700:pg.locator('#ownerMenuToggle').click()
    pg.locator('#landscapeR13cEntry').click();pg.locator('.r13c-green').click();pg.keyboard.press('Escape');assert not pg.locator('#landscapeR13cTour').is_visible()
@@ -146,6 +150,9 @@ with sync_playwright() as p:
      if width<700 and not pg.locator('#landscapeOwnerSidebar').is_visible():pg.locator('#ownerMenuToggle').click()
      pg.locator('#landscapeOwnerSidebar nav a[href="'+href+'"]').click()
      assert pg.evaluate('location.hash')==href,(width,href)
+     assert pg.locator('#landscapeOwnerSidebar nav a[aria-current=page]').get_attribute('href')==href
+     visible=pg.locator('main > [data-owner-panel]:visible').evaluate_all('(els)=>[...new Set(els.map(e=>e.dataset.ownerPanel))]')
+     assert visible==[pg.locator('main').get_attribute('data-owner-view')],(href,width,visible)
      rect=pg.locator(href).bounding_box()
      assert rect['y']<900 and rect['y']+rect['height']>0,(width,href,rect)
      if width<700:assert not pg.locator('#landscapeOwnerSidebar').is_visible()
