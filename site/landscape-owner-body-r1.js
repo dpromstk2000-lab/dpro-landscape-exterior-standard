@@ -1,4 +1,4 @@
-import{api,isDemo,ownerR4Enabled,esc,money,statusLabel,show}from'./app-core.js';
+import{api,isDemo,ownerR4Enabled,esc,money,statusLabel,show,uploadSignedFile}from'./app-core.js';
 const $=(id)=>document.getElementById(id);
 const post=(path,body)=>api(path,{role:'owner',method:'POST',body});
 const dateNow=()=>new Date(Date.now()+9*3600000).toISOString().slice(0,10);
@@ -41,6 +41,19 @@ export function renderOperations(c,reload){
  bind(form,notice,f=>{const start=isoJst(field(f,'start_date'),field(f,'start_time')),end=isoJst(field(f,'end_date'),field(f,'end_time'));if(Date.parse(start)<Date.now()||Date.parse(end)<=Date.parse(start))throw Error('過去の予定・終了が開始以前の予定は登録できません');return run('schedule',{start_at:start,end_at:end,type:field(f,'type'),staff_ids:ownerR4Enabled()&&f.elements.assign.value?[f.elements.assign.value]:[]})});
  bind($('followupForm'),notice,f=>{const date=field(f,'candidate_date');if(date<dateNow())throw Error('過去日は登録できません');return run('followup',{candidate_date:date,note:field(f,'note'),category:field(f,'category')})});
  const extra=$('bodyExtra');
+ if(!isDemo()&&ownerR4Enabled())for(const p of c.photo_points||[]){
+  const label=document.createElement('label');label.className='btn secondary';label.textContent=p.name+'：施工前写真を選択（顧客共有）';
+  const input=document.createElement('input');input.type='file';input.accept='image/jpeg,image/png,image/webp';input.hidden=true;input.dataset.beforePoint=p.id;label.append(input);extra.append(label);
+  input.onchange=async()=>{const file=input.files?.[0];if(!file)return;input.disabled=true;try{
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size<=0||file.size>12582912)throw Error('写真形式または容量を確認してください（12MB以内）');
+    if(!confirm('この施工前写真を登録し、お客様に共有しますか？'))return;
+    show(notice,'写真をアップロードしています。');
+    const sign=await post(path+'photos/sign-upload',{photo_point_id:p.id,phase:'before',mime_type:file.type,filename:file.name});
+    await uploadSignedFile(sign,file);
+    await run('photos',{photo_point_id:p.id,phase:'before',storage_path:sign.storage_path,caption:p.name+' 施工前',shared_with_customer:true});
+   }catch(e){show(notice,'写真登録失敗：'+e.message,'error')}finally{input.disabled=false;input.value=''}
+  };
+ }
  if(ownerR4Enabled()){
   const next=flow[c.status];if(next&&(isDemo()||next!=='estimate_sent')&&(isDemo()||next!=='contracted'||(c.estimates||[]).some(e=>e.status==='accepted'))){const b=document.createElement('button');b.type='button';b.textContent='次の工程へ：'+statusLabel(next);b.onclick=async()=>{b.disabled=true;try{await run('transition',{to:next,next_action:statusLabel(next)+'の作業を確認'})}catch(err){show(notice,'工程変更不可：'+err.message,'error');b.disabled=false}};extra.append(b)}
   if(isDemo())for(const p of c.photo_points||[]){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=p.name+'：Before写真をDEMO登録';b.onclick=async()=>{b.disabled=true;try{await run('photos',{photo_point_id:p.id,phase:'before',caption:'施工前 '+p.name,shared_with_customer:true})}catch(err){show(notice,err.message,'error');b.disabled=false}};extra.append(b)}

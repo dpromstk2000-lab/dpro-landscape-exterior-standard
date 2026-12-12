@@ -15,10 +15,12 @@ with sync_playwright() as p:
   staff=[{'id':'fixture-staff','name':'担当者','job':'現場','active':True},{'id':'inactive','name':'停止者','job':'現場','active':False}]
   customers=[{'id':'fixture-customer','name':'既存顧客','phone':'00000000000','address':'架空市'}]
   case={'id':'fixture-case','title':'検証案件','status':'in_progress','category':'剪定','customer_request':'検証','estimates':[{'id':'e1','status':'accepted','version_no':1,'total_yen':10000}],'photo_points':[],'schedule':[],'maintenance':[],'costs':[]}
-  blocked=[]; writes=[]; errors=[]; enabled=True; deny=False
+  blocked=[]; writes=[]; errors=[]; enabled=True; deny=False; uploads=[]
   ctx.add_init_script("sessionStorage.setItem('dpro_landscape_supabase_session_v1',JSON.stringify({access_token:'fixture-owner-token',expires_at:4102444800}));")
   def route(r):
    u=r.request.url;m=r.request.method
+   if u==BASE+'fixture-upload' and m=='PUT':
+    uploads.append(r.request.post_data_buffer);r.fulfill(status=200,body='');return
    if u.startswith(API+'/'):
     path=u[len(API):].split('?')[0]
     assert r.request.headers.get('authorization')=='Bearer fixture-owner-token'
@@ -46,6 +48,14 @@ with sync_playwright() as p:
      elif path=='/cases/fixture-case/maintenance/m1/complete':
       assert body=={'expected_date':today},body
       a=case['maintenance'][0];a['next_date']=future;a['history'].append({'completed_date':today});out={'maintenance':a}
+     elif path=='/cases/fixture-case/estimate/e2/send':
+      case['estimates'][-1]['status']='sent';case['status']='estimate_sent';out={'estimate':case['estimates'][-1],'case':case,'notification':{'queued':False}}
+     elif path=='/cases/fixture-case/estimate/e2/respond':
+      assert body['decision']=='accepted';case['estimates'][-1]['status']='accepted';out={'estimate':case['estimates'][-1],'case':case}
+     elif path=='/cases/fixture-case/photos/sign-upload':
+      assert body['phase']=='before';out={'signed_url':BASE+'fixture-upload','storage_path':'fixture-photo'}
+     elif path=='/cases/fixture-case/photos':
+      assert body['storage_path']=='fixture-photo' and body['shared_with_customer'] is True and uploads;out={'photo':{'id':'p1'}}
      elif path=='/cases/fixture-case/cost':
       case['costs'].append({'id':'cost1',**body,'amount_yen':str(body['amount_yen'])});out={'cost':case['costs'][-1]}
     if out is None:blocked.append((m,path));r.fulfill(status=404,json={'error':'unexpected'});return
@@ -119,6 +129,26 @@ with sync_playwright() as p:
   assert not blocked,blocked
   assert not errors,errors
   print(f'PASS production-mode owner UI contract {width}px (mock HTTP, no real credentials)',flush=True)
+  deny=False
+  case['status']='estimate_draft';case['estimates']=[{'id':'e2','status':'draft','version_no':2,'total_yen':12000}];case['photo_points']=[{'id':'point1','name':'施工箇所','required_before':True,'required_after':True}]
+  pg.goto(BASE+'owner.html');view('ownerOperations')
+  pg.once('dialog',lambda d:d.accept())
+  pg.get_by_role('button',name='お客様画面へ見積提示').click()
+  expect(pg.locator('#estimateHistory')).to_contain_text('sent')
+  pg.once('dialog',lambda d:d.accept())
+  pg.locator('[data-before-point=point1]').set_input_files({'name':'fixture.png','mimeType':'image/png','buffer':b'\x89PNG\r\n\x1a\n'})
+  expect(pg.locator('#opsNotice')).to_contain_text('保存しました')
+  assert len(uploads)==1
+  pg.goto(BASE+'customer.html')
+  expect(pg.locator('#acceptEstimate')).to_be_visible()
+  pg.once('dialog',lambda d:d.accept())
+  pg.locator('#acceptEstimate').click()
+  expect(pg.locator('#notice')).to_contain_text('見積の回答を保存しました')
+  expect(pg.locator('#acceptEstimate')).to_have_count(0)
+  assert case['estimates'][-1]['status']=='accepted'
+  assert not blocked,blocked
+  assert not errors,errors
+  print(f'PASS estimate presentation/response and before-photo upload UI {width}px (mock HTTP)',flush=True)
   pg.goto(BASE+'system-check.html')
   expect(pg.locator('#summary')).to_contain_text('全blocking check PASS')
   expect(pg.locator('#prepare')).to_be_hidden()

@@ -1,6 +1,6 @@
 const API_BASE = '/api/landscape/v1';
 const SYSTEM_ID = 'dpro_landscape_exterior';
-const SYSTEM_VERSION = '1.0.5-r4-workflow-candidate';
+const SYSTEM_VERSION = '1.0.6-r4-photo-candidate';
 const DEMO_TENANT_ID = 'demo-landscape-001';
 
 const memory = globalThis.__DPRO_LANDSCAPE_MEMORY__ || (globalThis.__DPRO_LANDSCAPE_MEMORY__ = new Map());
@@ -586,6 +586,24 @@ async function storageFetch(env, path, init = {}) {
   } finally { clearTimeout(t); }
 }
 
+function photoPathValid(path,tenant,caseId,pointId,phase){
+  const prefix=tenant+'/cases/'+caseId+'/'+pointId+'/'+phase+'/';
+  const leaf=String(path||'').slice(prefix.length);
+  return uuidValid(tenant)&&uuidValid(caseId)&&uuidValid(pointId)&&['inquiry','survey','before','progress','after'].includes(phase)&&String(path||'').startsWith(prefix)&&/^[0-9a-f-]{36}\.(jpg|png|webp)$/i.test(leaf)&&uuidValid(leaf.split('.')[0]);
+}
+async function photoObjectAvailable(env,path){
+  if(!env.SUPABASE_URL||!serverSecret(env))throw Error('SUPABASE_NOT_CONFIGURED');
+  const bucket=cleanText(env.PHOTO_BUCKET||'dpro-landscape-exterior-private',120);
+  const url=String(env.SUPABASE_URL).replace(/\/$/,'')+'/storage/v1/object/authenticated/'+encodeURIComponent(bucket)+'/'+encPath(path);
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),12000);
+  try{
+    const r=await fetch(url,{method:'HEAD',headers:{apikey:serverSecret(env),authorization:'Bearer '+serverSecret(env),'cache-control':'no-cache'},redirect:'error',signal:ctrl.signal});
+    if(!r.ok)return false;
+    const type=(r.headers.get('content-type')||'').split(';')[0].trim().toLowerCase(),length=Number(r.headers.get('content-length'));
+    const expected={jpg:'image/jpeg',png:'image/png',webp:'image/webp'}[path.split('.').at(-1).toLowerCase()];
+    return type===expected&&Number.isSafeInteger(length)&&length>0&&length<=12582912;
+  }finally{clearTimeout(timer);}
+}
 async function storageSignedUpload(env, storagePath) {
   const bucket = cleanText(env.PHOTO_BUCKET || 'dpro-landscape-exterior-private', 120);
   const base = `${String(env.SUPABASE_URL).replace(/\/$/, '')}/storage/v1`;
@@ -663,13 +681,19 @@ async function productionCompletionStatus(env, c, actor) {
   const q=encodeURIComponent(c.id);
   const [points,photos] = await Promise.all([
     supabaseFetch(env,'landscape_photo_points',`?case_id=eq.${q}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}`),
-    supabaseFetch(env,'landscape_photos',`?case_id=eq.${q}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&deleted_at=is.null&select=photo_point_id,phase`)
+    supabaseFetch(env,'landscape_photos',`?case_id=eq.${q}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&deleted_at=is.null&select=photo_point_id,phase,storage_path,shared_with_customer&limit=1001`)
   ]);
   const missing=[];
   if(!(points||[]).length)missing.push('PHOTO_POINTS_REQUIRED');
+  if(!Array.isArray(photos)||photos.length>=1000)missing.push('PHOTO_LIST_LIMIT');
   for(const p of points||[]){
-    if(p.required_before && !(photos||[]).some(x=>x.photo_point_id===p.id&&x.phase==='before')) missing.push(`${p.name}:before`);
-    if(p.required_after && !(photos||[]).some(x=>x.photo_point_id===p.id&&x.phase==='after')) missing.push(`${p.name}:after`);
+    for(const phase of ['before','after']){
+      if(!(phase==='before'?p.required_before:p.required_after))continue;
+      const candidates=(photos||[]).filter(x=>x.photo_point_id===p.id&&x.phase===phase&&x.shared_with_customer===true&&photoPathValid(x.storage_path,actor.tenant_id,c.id,p.id,phase));
+      let ok=false;
+      for(const x of candidates){if(await photoObjectAvailable(env,x.storage_path)){ok=true;break}}
+      if(!ok)missing.push(p.name+':'+phase);
+    }
   }
   return {ok:missing.length===0,missing};
 }
@@ -867,7 +891,7 @@ async function handleProduction(request, env, pathname, actor) {
 
   if(tail==='photos/sign-upload'&&request.method==='POST'){
     if(!requireRole(actor,['owner','staff','customer'])) return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request); const pointId=cleanText(b.photo_point_id,120),phase=cleanText(b.phase,30),ext=mimeExt(b.mime_type);
-    const allowed=actor.role==='customer'?['inquiry']:['survey','before','progress','after']; if(!ext||!allowed.includes(phase)) return json({ok:false,error:'PHOTO_VALIDATION_ERROR'},400);
+    const allowed=actor.role==='customer'?['inquiry']:['survey','before','progress','after']; if(!ext||!uuidValid(pointId)||!allowed.includes(phase)) return json({ok:false,error:'PHOTO_VALIDATION_ERROR'},400);
     const points=await supabaseFetch(env,'landscape_photo_points',`?id=eq.${encodeURIComponent(pointId)}&case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&select=id&limit=1`); if(!points?.length)return json({ok:false,error:'PHOTO_POINT_NOT_FOUND'},404);
     const storagePath=`${actor.tenant_id}/cases/${c.id}/${pointId}/${phase}/${uuid()}.${ext}`; const signed=await storageSignedUpload(env,storagePath); return json({ok:true,storage_path:storagePath,mime_type:String(b.mime_type).toLowerCase(),expires_in:7200,...signed});
   }
@@ -875,8 +899,9 @@ async function handleProduction(request, env, pathname, actor) {
   if(tail==='photos'&&request.method==='POST'){
     if(!requireRole(actor,['owner','staff','customer'])) return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request); const pointId=cleanText(b.photo_point_id,120),phase=cleanText(b.phase,30),storagePath=cleanText(b.storage_path,1200);
     const allowed=actor.role==='customer'?['inquiry']:['survey','before','progress','after']; const prefix=`${actor.tenant_id}/cases/${c.id}/${pointId}/${phase}/`;
-    if(!allowed.includes(phase)||!storagePath.startsWith(prefix)||!/^[-0-9a-f]{36}\.(jpg|png|webp)$/i.test(storagePath.slice(prefix.length))||!uuidValid(storagePath.slice(prefix.length).split('.')[0])) return json({ok:false,error:'PHOTO_VALIDATION_ERROR'},400);
+    if(!allowed.includes(phase)||!photoPathValid(storagePath,actor.tenant_id,c.id,pointId,phase)) return json({ok:false,error:'PHOTO_VALIDATION_ERROR'},400);
     const points=await supabaseFetch(env,'landscape_photo_points',`?id=eq.${encodeURIComponent(pointId)}&case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&select=id&limit=1`); if(!points?.length)return json({ok:false,error:'PHOTO_POINT_NOT_FOUND'},404);
+    if(!await photoObjectAvailable(env,storagePath))return json({ok:false,error:'PHOTO_OBJECT_UNAVAILABLE'},409);
     const rows=await supabaseFetch(env,'landscape_photos','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,photo_point_id:pointId,phase,storage_path:storagePath,caption:cleanText(b.caption,240),shared_with_customer:actor.role==='customer'?true:Boolean(b.shared_with_customer),created_by:actor.user_id}])});
     const row=rows?.[0]; await auditProduction(env,actor,'photo_create','photo',row?.id,{case_id:c.id,phase,photo_point_id:pointId}); return json({ok:true,photo:{...row,url:await storageSignedDownload(env,storagePath,900)}},201);
   }

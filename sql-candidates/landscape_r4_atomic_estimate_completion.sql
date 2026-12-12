@@ -66,7 +66,7 @@ begin
   select coalesce(jsonb_agg(p.name||':'||f.phase),'[]'::jsonb) into v_missing
    from dpro_landscape_exterior.landscape_photo_points p cross join (values ('before'),('after')) f(phase)
    where p.case_id=p_case and p.tenant_id=p_tenant and ((f.phase='before' and p.required_before) or (f.phase='after' and p.required_after))
-    and not exists(select 1 from dpro_landscape_exterior.landscape_photos ph where ph.tenant_id=p_tenant and ph.case_id=p_case and ph.photo_point_id=p.id and ph.phase=f.phase and ph.deleted_at is null);
+    and not exists(select 1 from dpro_landscape_exterior.landscape_photos ph where ph.tenant_id=p_tenant and ph.case_id=p_case and ph.photo_point_id=p.id and ph.phase=f.phase and ph.deleted_at is null and ph.shared_with_customer is true);
   if jsonb_array_length(v_missing)>0 then return jsonb_build_object('ok',false,'error','REQUIRED_PHOTOS_MISSING','missing',v_missing);end if;
   insert into dpro_landscape_exterior.landscape_completion_approvals(tenant_id,case_id,status,requested_at,responded_at,response_note) values(p_tenant,p_case,'pending',now(),null,null)
    on conflict(case_id) do update set status='pending',requested_at=now(),responded_at=null,response_note=null

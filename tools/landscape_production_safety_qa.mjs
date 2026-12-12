@@ -7,12 +7,17 @@ const tenant=id(1),other=id(2),owner=id(3),staff=id(4),customer=id(5),cust=id(6)
 const env={APP_ENV:'production',SUPABASE_URL:'https://mock.invalid',SUPABASE_SECRET_KEY:'fixture-only',DPRO_ALLOW_LEGACY_HS256:'true',DPRO_AUTH_SECRET:'fixture-only',PRODUCTION_WRITE_ENABLED:'true',PUBLIC_TENANT_ID:tenant,PUBLIC_INQUIRY_ENABLED:'true'};
 const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
 function jwt(user,claims={}){const p=b64({alg:'HS256',typ:'JWT'})+'.'+b64({sub:user,iss:env.SUPABASE_URL+'/auth/v1',aud:'authenticated',role:'authenticated',exp:Date.now()/1000+3600,...claims});return p+'.'+createHmac('sha256',env.DPRO_AUTH_SECRET).update(p).digest('base64url')}
-let calls=[],caseState='in_progress',tenantActive=true,member=true,conflict=false,points=[],scope=false;
+let calls=[],caseState='in_progress',tenantActive=true,member=true,conflict=false,points=[],scope=false,photoRows=[],objectMode='missing';
 const row={id:c,tenant_id:tenant,customer_id:cust,site_id:id(9),title:'架空案件',assigned_staff_ids:[staff]};
 const roles=new Map([[owner,'owner'],[staff,'staff'],[customer,'customer'],[admin,'dpro_admin']]);
 globalThis.fetch=async(url,init={})=>{
  const u=new URL(url),t=u.pathname.split('/').pop(),m=init.method||'GET',q=u.searchParams;calls.push({table:t,m,q:u.search,body:init.body});
  assert.equal(u.origin,env.SUPABASE_URL,'real network forbidden');
+ if(u.pathname.startsWith('/storage/v1/object/authenticated/')){
+  assert.equal(m,'HEAD');assert.equal(init.headers.authorization,'Bearer fixture-only');
+  return new Response(null,{status:objectMode==='missing'?404:200,headers:{'content-type':objectMode==='type'?'text/html':'image/jpeg','content-length':objectMode==='size'?'12582913':'1024'}});
+ }
+ if(u.pathname.startsWith('/storage/v1/object/sign/'))return Response.json({signedURL:'/object/sign/fixture?token=fixture'});
  assert.ok(u.pathname.startsWith('/rest/v1/'),'unexpected external service');
  let out=[];
  if(t==='landscape_estimate_action_r4'){const p=JSON.parse(init.body);assert.equal(p.p_tenant,tenant);assert.equal(p.p_case,c);assert.equal(p.p_actor,p.p_action==='send'?owner:customer);return Response.json({ok:true,estimate:{id:p.p_estimate,status:p.p_action==='send'?'sent':p.p_action},case:{...row,status:p.p_action==='returned'?'estimate_draft':'estimate_sent'}})}
@@ -28,6 +33,8 @@ globalThis.fetch=async(url,init={})=>{
  else if(t==='landscape_cases'&&m==='GET')out=q.has('id')&&q.get('id')!=='eq.'+c?[]:[{...row,status:caseState}];
  else if(t==='landscape_sites')out=[{id:id(9),name:'架空庭',address_summary:'架空市',access_note:'internal access note'}];
  else if(t==='landscape_photo_points')out=points;
+ else if(t==='landscape_photos'&&m==='GET')out=photoRows;
+ else if(t==='landscape_photos'&&m==='POST')out=[{id:id(22),...JSON.parse(init.body)[0]}];
  else if(t==='landscape_estimates')out=[{id:id(10),status:'draft',total_yen:9000},{id:id(11),status:'sent',total_yen:1000}];
  else if(t==='landscape_estimate_items')out=[{estimate_id:id(11),item_name:'剪定',qty:1,amount_yen:1000}];
  else if(t==='landscape_work_logs')out=[{note:'internal note'}];
@@ -75,4 +82,6 @@ await test('cost and maintenance not returned to staff or customer',async()=>{fo
 await test('estimate send/respond only through atomic RPC',async()=>{caseState='estimate_draft';let r=await req('/cases/'+c+'/estimate/'+id(10)+'/send',{body:{}});code(r,200);assert.equal(r.body.notification.reason,'LINE_SEND_DISABLED');assert.equal(calls.filter(x=>x.m!=='GET').length,1);caseState='estimate_sent';r=await req('/cases/'+c+'/estimate/'+id(10)+'/respond',{user:customer,body:{decision:'returned'}});code(r,200);assert.equal(r.body.case.status,'estimate_draft');assert.equal(calls.filter(x=>x.m!=='GET').length,1);caseState='in_progress'});
 await test('estimate action role restrictions',async()=>{code(await req('/cases/'+c+'/estimate/'+id(10)+'/send',{user:staff,body:{}}),403);code(await req('/cases/'+c+'/estimate/'+id(10)+'/respond',{body:{decision:'accepted'}}),403)});
 await test('contract without accepted estimate rejected by RPC',async()=>{caseState='estimate_sent';code(await req('/cases/'+c+'/transition',{body:{to:'contracted'}}),409,'ESTIMATE_ACCEPTANCE_REQUIRED');assert.equal(calls.at(-1).table,'landscape_transition_r4');caseState='estimate_draft';code(await req('/cases/'+c+'/transition',{body:{to:'estimate_sent'}}),409,'ESTIMATE_WORKFLOW_REQUIRED');assert.equal(calls.filter(x=>x.m!=='GET').length,0);caseState='in_progress'});
+await test('photo metadata cannot be saved for missing wrong-type or oversized object',async()=>{const p=id(20),path=tenant+'/cases/'+c+'/'+p+'/before/'+id(21)+'.jpg';points=[{id:p,name:'施工箇所',required_before:true}];for(const mode of ['missing','type','size']){objectMode=mode;code(await req('/cases/'+c+'/photos',{body:{photo_point_id:p,phase:'before',storage_path:path,shared_with_customer:true}}),409,'PHOTO_OBJECT_UNAVAILABLE');assert.equal(calls.filter(x=>x.table==='landscape_photos'&&x.m==='POST').length,0)}objectMode='ok';code(await req('/cases/'+c+'/photos',{body:{photo_point_id:p,phase:'before',storage_path:path,shared_with_customer:true}}),201);points=[]});
+await test('completion rejects missing or unshared required object',async()=>{const p=id(20);points=[{id:p,name:'施工箇所',required_before:true,required_after:true}];photoRows=['before','after'].map(phase=>({photo_point_id:p,phase,storage_path:tenant+'/cases/'+c+'/'+p+'/'+phase+'/'+id(21)+'.jpg',shared_with_customer:true}));objectMode='missing';code(await req('/cases/'+c+'/completion/submit',{body:{}}),409,'REQUIRED_PHOTOS_MISSING');objectMode='ok';photoRows[1].shared_with_customer=false;code(await req('/cases/'+c+'/completion/submit',{body:{}}),409,'REQUIRED_PHOTOS_MISSING');assert.ok(!calls.some(x=>x.table==='landscape_completion_r4'));points=[];photoRows=[]});
 console.log('TOTAL '+count+' PASS — mocked production worker; no live writes or LINE.');
