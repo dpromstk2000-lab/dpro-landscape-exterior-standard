@@ -18,3 +18,6 @@ Production R4 owner expansion gated by explicit ownerR4Enabled=true in productio
 
 ## Production UI regression repair
 Run 48924156662 failed at owner reset visibility: CSS button display overrode hidden. Preserve native hidden semantics; reset buttons default hidden/disabled and handlers bound only in demo on owner and system check. Production API wrapper rejects demo endpoints before auth/network. Extend browser assertions to check hidden, disabled, no handler, direct API denial and System Check. Re-run all QA; no live changes.
+
+## Estimate presentation and workflow candidate
+Draft sql-candidates/landscape_r4_estimate_workflow.sql. Atomic estimate presentation/response, tenant lock and audit, supersede old draft, return/resubmit, acceptance prerequisite for contract and evidence prerequisites for manual workflow. Explicit ownerR4Enabled gate for UI; demo behavior preserved, LINE disabled by default. New UI buttons not yet exercised in production-mode browser fixture (existing regression and worker/SQL tests rerun). Notification queue not part of transaction; no production apply. Remaining: actual storage object validation and owner Before upload UI, authenticated end-to-end verification, live schema preflight, planning pagination, production guidance, common QA47 and controlled approval/deployment.

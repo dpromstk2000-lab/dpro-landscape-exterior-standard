@@ -160,4 +160,57 @@ assert "QA_INDUCED" in psql("set role service_role;"+manage("cost",cost,case_id=
 assert psql(f"select count(*) from {sc}.landscape_costs;")=="1"
 psql(f"drop trigger qa_fail_audit on {sc}.landscape_audit_events;drop function {sc}.qa_fail_audit();")
 print("PASS owner management atomic audit rollback")
-print("TOTAL 19 PostgreSQL transaction check groups PASS")
+print("Subtotal 19 PostgreSQL transaction check groups PASS")
+
+psql(Path("sql-candidates/landscape_r4_estimate_workflow.sql").read_text())
+assert psql(f"select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='{sc}' and p.proname in ('landscape_estimate_action_r4','landscape_transition_r4') and (has_function_privilege('anon',p.oid,'EXECUTE') or has_function_privilege('authenticated',p.oid,'EXECUTE') or not has_function_privilege('service_role',p.oid,'EXECUTE'));")=="0"
+cid=result(case())["case"]["id"]
+def transit(a,b,actor=O):
+    return f"select {sc}.landscape_transition_r4('{T}','{actor}','{cid}','{a}','{b}','fixture');"
+def state():
+    return psql(f"select status from {sc}.landscape_cases where id='{cid}';")
+assert result(transit("inquiry","survey_planned"))["error"]=="SURVEY_SCHEDULE_REQUIRED"
+# Record survey appointment and survey through local fixtures.
+psql(f"insert into {sc}.landscape_schedule_events(tenant_id,case_id,type,start_at,end_at,status) values('{T}','{cid}','survey','{day}T07:00:00+09:00','{day}T08:00:00+09:00','confirmed');")
+assert result(transit("inquiry","survey_planned"))["ok"]
+assert result(transit("survey_planned","surveyed"))["error"]=="SURVEY_REQUIRED"
+psql(f"insert into {sc}.landscape_surveys(tenant_id,case_id,summary) values('{T}','{cid}','fixture');")
+assert result(transit("survey_planned","surveyed"))["ok"]
+assert result(transit("surveyed","estimate_draft"))["error"]=="ESTIMATE_DRAFT_REQUIRED"
+e1=result(estimate())["estimate"]["id"]
+e2=result(estimate())["estimate"]["id"]
+assert result(transit("surveyed","estimate_draft"))["ok"]
+assert result(transit("estimate_draft","estimate_sent"))["error"]=="ESTIMATE_WORKFLOW_REQUIRED"
+print("PASS workflow prerequisites and service role grants")
+def estact(actor,e,action):
+    return f"select {sc}.landscape_estimate_action_r4('{T}','{actor}','{cid}','{e}','{action}','fixture');"
+assert result(estact(S,e2,"send"))["error"]=="ROLE_DENIED"
+assert result(estact(O,e1,"send"))["error"]=="ESTIMATE_NOT_SENDABLE"
+assert result(estact(O,e2,"send"))["case"]["status"]=="estimate_sent"
+assert psql(f"select status from {sc}.landscape_estimates where id='{e1}';")=="superseded"
+assert result(estact(O,e2,"send"))["error"]=="ESTIMATE_NOT_SENDABLE"
+assert result(transit("estimate_sent","contracted"))["error"]=="ESTIMATE_ACCEPTANCE_REQUIRED"
+assert result(estact(CU2,e2,"accepted"))["error"]=="ROLE_DENIED"
+assert result(estact(CU,e2,"returned"))["case"]["status"]=="estimate_draft"
+assert result(estact(CU,e2,"accepted"))["error"]=="ESTIMATE_NOT_RESPONDABLE"
+print("PASS estimate publish, isolation, return and unauthorized contract denial")
+e3=result(estimate())["estimate"]["id"]
+assert result(estact(O,e3,"send"))["ok"]
+psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as 'begin raise exception ''QA_INDUCED'';end;';
+create trigger qa_fail_audit before insert on {sc}.landscape_audit_events for each row execute function {sc}.qa_fail_audit();""")
+assert "QA_INDUCED" in psql("set role service_role;"+estact(CU,e3,"accepted"),fail=True)
+assert psql(f"select status from {sc}.landscape_estimates where id='{e3}';")=="sent"
+assert state()=="estimate_sent"
+psql(f"drop trigger qa_fail_audit on {sc}.landscape_audit_events;drop function {sc}.qa_fail_audit();")
+with ThreadPoolExecutor(max_workers=2) as pool:
+    futures=[pool.submit(psql,"set role service_role;begin;"+estact(CU,e3,"accepted")+"select pg_sleep(0.5);commit;") for _ in range(2)]
+    answers=[json.loads(f.result().splitlines()[0]) for f in futures]
+assert sum(x["ok"] for x in answers)==1,answers
+assert [x["error"] for x in answers if not x["ok"]]==["ESTIMATE_NOT_RESPONDABLE"]
+assert result(transit("estimate_sent","contracted"))["ok"]
+assert result(transit("contracted","scheduled"))["error"]=="WORK_SCHEDULE_REQUIRED"
+assert result(schedule(start="11:00",end="12:00",case_id=cid))["ok"]
+assert result(transit("contracted","scheduled"))["ok"]
+assert result(transit("scheduled","in_progress"))["ok"]
+print("PASS estimate rollback, concurrent response and approved workflow")
+print("TOTAL 22 PostgreSQL transaction check groups PASS")

@@ -1,6 +1,6 @@
 const API_BASE = '/api/landscape/v1';
 const SYSTEM_ID = 'dpro_landscape_exterior';
-const SYSTEM_VERSION = '1.0.4-r4-owner-candidate';
+const SYSTEM_VERSION = '1.0.5-r4-workflow-candidate';
 const DEMO_TENANT_ID = 'demo-landscape-001';
 
 const memory = globalThis.__DPRO_LANDSCAPE_MEMORY__ || (globalThis.__DPRO_LANDSCAPE_MEMORY__ = new Map());
@@ -781,6 +781,12 @@ async function atomicProductionResult(env,name,args,key){
 async function ownerWriteR4(env,actor,action,data,key,caseId=null,target=null){
   return atomicProductionResult(env,'landscape_owner_write_r4',{p_tenant:actor.tenant_id,p_actor:actor.user_id,p_action:action,p_case:caseId,p_target:target,p_data:data},key);
 }
+function workflowResult(r,key){
+  if(r?.ok===true&&r[key]?.id)return json({ok:true,[key]:key==='case'?publicCase(r[key]):r[key]});
+  const status={VALIDATION_ERROR:400,ROLE_DENIED:403,TENANT_DENIED:403,CASE_NOT_FOUND:404,ESTIMATE_NOT_FOUND:404,STATE_CONFLICT:409,INVALID_TRANSITION:409,COMPLETION_WORKFLOW_REQUIRED:409,ESTIMATE_WORKFLOW_REQUIRED:409,ESTIMATE_NOT_SENDABLE:409,ESTIMATE_NOT_RESPONDABLE:409,SURVEY_SCHEDULE_REQUIRED:409,SURVEY_REQUIRED:409,ESTIMATE_DRAFT_REQUIRED:409,ESTIMATE_ACCEPTANCE_REQUIRED:409,WORK_SCHEDULE_REQUIRED:409}[r?.error];
+  if(r?.ok===false&&status)return json({ok:false,error:r.error},status);
+  throw Error('ATOMIC_RPC_INVALID_RESPONSE');
+}
 async function handleProduction(request, env, pathname, actor) {
   if (isMutation(request.method) && !requireProductionWrite(env)) return json({ ok: false, error: 'PRODUCTION_WRITE_GUARD', message: 'PRODUCTION_WRITE_ENABLED=true is required for mutations.' }, 423);
 
@@ -854,8 +860,9 @@ async function handleProduction(request, env, pathname, actor) {
     if(['completion_review','completed'].includes(to))return json({ok:false,error:'COMPLETION_WORKFLOW_REQUIRED'},409);
     if(!validateCaseTransition(c.status,to)) return json({ok:false,error:'INVALID_TRANSITION',from:c.status,to,allowed:CASE_TRANSITIONS[c.status]||[]},409);
     if(actor.role==='staff'&&!['surveyed','in_progress','completion_review'].includes(to)) return json({ok:false,error:'STAFF_TRANSITION_DENIED'},403);
-    const rows=await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=eq.${encodeURIComponent(c.status)}`,{method:'PATCH',body:JSON.stringify({status:to,next_action:cleanText(b.next_action||'',160),updated_at:nowIso()})});
-    if(!rows?.length) return json({ok:false,error:'STATE_CONFLICT'},409); await auditProduction(env,actor,'case_transition','case',c.id,{from:c.status,to}); return json({ok:true,case:publicCase(rows[0])});
+    if(to==='estimate_sent')return json({ok:false,error:'ESTIMATE_WORKFLOW_REQUIRED'},409);
+    const r=await supabaseFetch(env,'rpc/landscape_transition_r4','',{method:'POST',body:JSON.stringify({p_tenant:actor.tenant_id,p_actor:actor.user_id,p_case:c.id,p_from:c.status,p_to:to,p_note:cleanText(b.next_action,160)})});
+    return workflowResult(r,'case');
   }
 
   if(tail==='photos/sign-upload'&&request.method==='POST'){
@@ -887,12 +894,19 @@ async function handleProduction(request, env, pathname, actor) {
     return atomicProductionResult(env,'landscape_estimate_create_r4',{p_tenant:actor.tenant_id,p_actor:actor.user_id,p_case:c.id,p_items:items,p_note:cleanText(b.customer_note,1000)},'estimate');
   }
 
-  const estimateSend=tail.match(/^estimate\/([^/]+)\/send$/); if(estimateSend&&request.method==='POST'){
-    if(!requireRole(actor,['owner'])) return json({ok:false,error:'ROLE_DENIED'},403); const rows=await supabaseFetch(env,'landscape_estimates',`?id=eq.${encodeURIComponent(estimateSend[1])}&case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=eq.draft`,{method:'PATCH',body:JSON.stringify({status:'sent',sent_at:nowIso()})}); if(!rows?.length)return json({ok:false,error:'ESTIMATE_NOT_SENDABLE'},409); await auditProduction(env,actor,'estimate_send','estimate',rows[0].id,{}); const notification=await queueLineNotification(env,actor,c,`estimate_sent:${rows[0].id}`,`「${c.title}」のお見積りをご確認ください。`); return json({ok:true,estimate:rows[0],notification});
-  }
-
-  const estimateRespond=tail.match(/^estimate\/([^/]+)\/respond$/); if(estimateRespond&&request.method==='POST'){
-    if(!requireRole(actor,['customer']))return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request),decision=cleanText(b.decision,20); if(!['accepted','returned'].includes(decision))return json({ok:false,error:'DECISION_INVALID'},400); const rows=await supabaseFetch(env,'landscape_estimates',`?id=eq.${encodeURIComponent(estimateRespond[1])}&case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=eq.sent`,{method:'PATCH',body:JSON.stringify({status:decision,response_note:cleanText(b.note,600),responded_at:nowIso()})}); if(!rows?.length)return json({ok:false,error:'ESTIMATE_NOT_RESPONDABLE'},409); await auditProduction(env,actor,'estimate_respond','estimate',rows[0].id,{decision}); return json({ok:true,estimate:rows[0]});
+  const estimateAction=tail.match(/^estimate\/([^/]+)\/(send|respond)$/);
+  if(estimateAction&&request.method==='POST'){
+    const send=estimateAction[2]==='send';
+    if(!requireRole(actor,send?['owner']:['customer']))return json({ok:false,error:'ROLE_DENIED'},403);
+    if(!uuidValid(estimateAction[1]))return json({ok:false,error:'VALIDATION_ERROR'},400);
+    const b=send?{}:await readJson(request),action=send?'send':cleanText(b.decision,20);
+    if(!send&&!['accepted','returned'].includes(action))return json({ok:false,error:'DECISION_INVALID'},400);
+    const r=await supabaseFetch(env,'rpc/landscape_estimate_action_r4','',{method:'POST',body:JSON.stringify({p_tenant:actor.tenant_id,p_actor:actor.user_id,p_case:c.id,p_estimate:estimateAction[1],p_action:action,p_note:cleanText(b.note,600)})});
+    if(r?.ok!==true)return workflowResult(r,'estimate');
+    if(!r?.estimate?.id||!r?.case?.id)throw Error('ATOMIC_RPC_INVALID_RESPONSE');
+    const e=r.estimate;
+    const notification=send?await queueLineNotification(env,actor,c,'estimate_sent:'+e.id,'「'+c.title+'」のお見積りをご確認ください。').catch(()=>({queued:false,reason:'QUEUE_FAILED'})):undefined;
+    return json({ok:true,estimate:send?e:{id:e.id,version_no:e.version_no,status:e.status,total_yen:e.total_yen,response_note:e.response_note},case:publicCase(r.case),...(send?{notification}:{})});
   }
 
   if(tail==='schedule'&&request.method==='POST'){
