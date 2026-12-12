@@ -44,7 +44,7 @@ assert result(case(inquiry=f"'{I}'"))["error"]=="INQUIRY_NOT_AVAILABLE"
 assert psql(f"select count(*) from {sc}.landscape_cases;")=="1"
 print("PASS case, photo point, inquiry conversion and duplicate guard")
 # Induced audit failure must roll back all inserts, including new site.
-psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as $$begin raise exception 'QA_INDUCED';end;$$;
+psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as 'begin raise exception ''QA_INDUCED'';end;';
 create trigger qa_fail_audit before insert on {sc}.landscape_audit_events for each row execute function {sc}.qa_fail_audit();""")
 assert "QA_INDUCED" in psql("set role service_role;"+case(),fail=True)
 assert psql(f"select count(*) from {sc}.landscape_cases;select count(*) from {sc}.landscape_sites;select count(*) from {sc}.landscape_photo_points;")=="1\n1\n1"
@@ -82,7 +82,7 @@ with ThreadPoolExecutor(max_workers=2) as pool:
 assert sorted(x["estimate"]["version_no"] for x in estimates)==[1,2]
 assert psql(f"select count(*) from {sc}.landscape_estimate_items;")=="2"
 print("PASS concurrent estimate versions and validation")
-psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as $begin raise exception 'QA_INDUCED';end;$;
+psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as 'begin raise exception ''QA_INDUCED'';end;';
 create trigger qa_fail_audit before insert on {sc}.landscape_audit_events for each row execute function {sc}.qa_fail_audit();""")
 assert "QA_INDUCED" in psql("set role service_role;"+estimate(),fail=True)
 assert psql(f"select count(*) from {sc}.landscape_estimates;select count(*) from {sc}.landscape_estimate_items;")=="2\n2"
@@ -105,7 +105,7 @@ assert result(complete(CU2,"approved"))["error"]=="ROLE_DENIED"
 assert result(complete(CU,"returned"))["case"]["status"]=="in_progress"
 assert result(complete(S,"submit"))["approval"]["response_note"] is None
 print("PASS completion scope, required photo metadata and return/resubmit")
-psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as $begin raise exception 'QA_INDUCED';end;$;
+psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as 'begin raise exception ''QA_INDUCED'';end;';
 create trigger qa_fail_audit before insert on {sc}.landscape_audit_events for each row execute function {sc}.qa_fail_audit();""")
 assert "QA_INDUCED" in psql("set role service_role;"+complete(CU,"approved"),fail=True)
 assert psql(f"select status from {sc}.landscape_cases where id='{cid}';select status from {sc}.landscape_completion_approvals where case_id='{cid}';")=="completion_review\npending"
