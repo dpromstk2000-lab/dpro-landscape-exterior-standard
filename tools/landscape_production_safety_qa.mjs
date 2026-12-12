@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createHmac} from 'node:crypto';
+const worker=await import('data:text/javascript;base64,'+Buffer.from(fs.readFileSync('worker/worker.js','utf8')).toString('base64'));
+const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const tenant=id(1),other=id(2),owner=id(3),staff=id(4),customer=id(5),cust=id(6),admin=id(7),c=id(8);
+const env={APP_ENV:'production',SUPABASE_URL:'https://mock.invalid',SUPABASE_SECRET_KEY:'fixture-only',DPRO_ALLOW_LEGACY_HS256:'true',DPRO_AUTH_SECRET:'fixture-only',PRODUCTION_WRITE_ENABLED:'true',PUBLIC_TENANT_ID:tenant,PUBLIC_INQUIRY_ENABLED:'true'};
+const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+function jwt(user,claims={}){const p=b64({alg:'HS256',typ:'JWT'})+'.'+b64({sub:user,iss:env.SUPABASE_URL+'/auth/v1',aud:'authenticated',role:'authenticated',exp:Date.now()/1000+3600,...claims});return p+'.'+createHmac('sha256',env.DPRO_AUTH_SECRET).update(p).digest('base64url')}
+let calls=[],caseState='in_progress',tenantActive=true,member=true,conflict=false,points=[],scope=false;
+const row={id:c,tenant_id:tenant,customer_id:cust,site_id:id(9),title:'架空案件',assigned_staff_ids:[staff]};
+const roles=new Map([[owner,'owner'],[staff,'staff'],[customer,'customer'],[admin,'dpro_admin']]);
+globalThis.fetch=async(url,init={})=>{
+ const u=new URL(url),t=u.pathname.split('/').pop(),m=init.method||'GET',q=u.searchParams;calls.push({table:t,m,q:u.search,body:init.body});
+ assert.equal(u.origin,env.SUPABASE_URL,'real network forbidden');
+ assert.ok(u.pathname.startsWith('/rest/v1/'),'unexpected external service');
+ let out=[];
+ if(t==='landscape_user_access'){if(q.has('user_id')&&q.get('user_id').startsWith('in.'))out=member?[{user_id:staff}]:[];else{const user=q.get('user_id')?.slice(3);if(roles.has(user))out=[{user_id:user,tenant_id:tenant,dpro_role:roles.get(user),customer_id:user===customer?cust:null,support_scoped:scope}];}}
+ else if(t==='landscape_tenants')out=tenantActive?[{id:tenant}]:[];
+ else if(t==='landscape_customers')out=[{id:cust,name:'架空'}];
+ else if(t==='landscape_cases'&&m==='GET')out=q.has('id')&&q.get('id')!=='eq.'+c?[]:[{...row,status:caseState}];
+ else if(t==='landscape_sites')out=[{id:id(9),name:'架空庭',address_summary:'架空市',access_note:'internal access note'}];
+ else if(t==='landscape_photo_points')out=points;
+ else if(t==='landscape_estimates')out=[{id:id(10),status:'draft',total_yen:9000},{id:id(11),status:'sent',total_yen:1000}];
+ else if(t==='landscape_estimate_items')out=[{estimate_id:id(11),item_name:'剪定',qty:1,amount_yen:1000}];
+ else if(t==='landscape_work_logs')out=[{note:'internal note'}];
+ else if(t==='landscape_followups')out=[{status:'candidate',note:'internal candidate'}];
+ else if(t==='landscape_schedule_events'&&m==='GET')out=conflict?[{staff_ids:[staff]}]:[];
+ else if(t==='landscape_schedule_events'&&m==='POST')out=[{id:id(12)}];
+ else if(t==='landscape_cases'&&m==='PATCH')out=[row];
+ return Response.json(out);
+};
+async function req(path,{user=owner,token,body,over={}}={}){calls=[];const h={'content-type':'application/json'};if(user||token)h.authorization='Bearer '+(token||jwt(user));const r=await worker.handle(new Request('https://worker.invalid/api/landscape/v1'+path,{method:body===undefined?'GET':'POST',headers:h,body:body===undefined?undefined:JSON.stringify(body)}),{...env,...over});return{status:r.status,body:await r.json()}}
+let count=0;
+async function test(name,fn){await fn();console.log('PASS '+name);count++}
+function code(r,status,error){assert.equal(r.status,status,JSON.stringify(r));if(error)assert.equal(r.body.error,error)}
+await test('DEMO token denied production',async()=>code(await req('/cases',{token:'demo-owner'}),401));
+await test('DEMO reset denied production',async()=>code(await req('/demo/prepare',{body:{}}),403));
+await test('missing expiration denied',async()=>code(await req('/cases',{token:jwt(owner,{exp:null})}),401));
+await test('suspended tenant denied',async()=>{tenantActive=false;code(await req('/cases'),401);tenantActive=true});
+await test('unscoped support denied',async()=>code(await req('/cases',{user:admin}),401));
+await test('customer cannot read directory',async()=>code(await req('/owner-directory',{user:customer}),403));
+await test('owner directory tenant scope',async()=>{code(await req('/owner-directory'),200);for(const x of calls.filter(x=>['landscape_customers','landscape_sites','landscape_inquiries'].includes(x.table)))assert.ok(x.q.includes('tenant_id=eq.'+tenant))});
+await test('customer data minimization',async()=>{const r=await req('/cases/'+c,{user:customer});code(r,200);assert.deepEqual(r.body.case.estimates.map(e=>e.status),['sent']);assert.deepEqual(r.body.case.work_logs,[]);assert.deepEqual(r.body.case.followups,[]);assert.equal(r.body.case.site.access_note,undefined)});
+await test('other case denied',async()=>code(await req('/cases/'+id(100),{user:customer}),404));
+await test('guard blocks regular writes',async()=>code(await req('/cases/'+c+'/survey',{body:{},over:{PRODUCTION_WRITE_ENABLED:'false'}}),423));
+await test('guard blocks public inquiry',async()=>{code(await req('/inquiries',{user:null,body:{},over:{PRODUCTION_WRITE_ENABLED:'false'}}),423);assert.equal(calls.length,0)});
+await test('guard blocks LINE webhook',async()=>{code(await req('/line/webhook',{user:null,body:{},over:{PRODUCTION_WRITE_ENABLED:'false'}}),423);assert.equal(calls.length,0)});
+await test('LINE default disabled',async()=>{code(await req('/line/webhook',{user:null,body:{}}),403,'LINE_WEBHOOK_DISABLED');code(await req('/notifications/process',{body:{}}),403,'LINE_SEND_DISABLED')});
+await test('completion transition bypass denied',async()=>code(await req('/cases/'+c+'/transition',{body:{to:'completion_review'}}),409,'COMPLETION_WORKFLOW_REQUIRED'));
+await test('completion requires photo points',async()=>code(await req('/cases/'+c+'/completion/submit',{body:{}}),409,'REQUIRED_PHOTOS_MISSING'));
+await test('completion wrong state denied',async()=>{caseState='completed';code(await req('/cases/'+c+'/completion/submit',{body:{}}),409,'COMPLETION_STATE_INVALID');code(await req('/cases/'+c+'/completion/respond',{user:customer,body:{decision:'approved'}}),409,'COMPLETION_STATE_INVALID');caseState='in_progress'});
+const day=new Date(Date.now()+7*86400000).toISOString().slice(0,10),valid={start_at:day+'T09:00:00+09:00',end_at:day+'T10:00:00+09:00',staff_ids:[staff],type:'work'};
+await test('schedule off-grid and past denied',async()=>{code(await req('/cases/'+c+'/schedule',{body:{...valid,start_at:day+'T09:15:00+09:00'}}),400,'SCHEDULE_TIME_INVALID');code(await req('/cases/'+c+'/schedule',{body:{...valid,start_at:'2000-01-01T09:00:00+09:00'}}),400,'SCHEDULE_TIME_INVALID')});
+await test('schedule cross-tenant or inactive staff denied',async()=>{member=false;code(await req('/cases/'+c+'/schedule',{body:valid}),400,'STAFF_INVALID');member=true});
+await test('schedule conflict denied',async()=>{conflict=true;code(await req('/cases/'+c+'/schedule',{body:valid}),409,'SCHEDULE_CONFLICT');conflict=false});
+await test('valid schedule accepted in mock only',async()=>code(await req('/cases/'+c+'/schedule',{body:valid}),201));
+await test('past followup denied',async()=>code(await req('/cases/'+c+'/followup',{body:{candidate_date:'2000-01-01'}}),400,'FOLLOWUP_DATE_INVALID'));
+console.log('TOTAL '+count+' PASS — mocked production worker; no live writes or LINE.');

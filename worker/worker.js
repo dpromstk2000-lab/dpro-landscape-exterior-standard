@@ -1,6 +1,6 @@
 const API_BASE = '/api/landscape/v1';
 const SYSTEM_ID = 'dpro_landscape_exterior';
-const SYSTEM_VERSION = '1.0.0-g7-shared-bind';
+const SYSTEM_VERSION = '1.0.1-r4-safety-candidate';
 const DEMO_TENANT_ID = 'demo-landscape-001';
 
 const memory = globalThis.__DPRO_LANDSCAPE_MEMORY__ || (globalThis.__DPRO_LANDSCAPE_MEMORY__ = new Map());
@@ -119,6 +119,13 @@ function isMutation(method) {
 function requireProductionWrite(env) {
   return String(env.PRODUCTION_WRITE_ENABLED || '').toLowerCase() === 'true';
 }
+function explicitEnabled(env,key){return String(env[key]||'').toLowerCase()==='true'}
+function uuidValid(v){return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v||''))}
+async function activeTenant(env,id){if(!uuidValid(id))return false;const r=await supabaseFetch(env,'landscape_tenants',`?id=eq.${encodeURIComponent(id)}&status=eq.active&select=id&limit=1`);return Boolean(r?.length)}
+function guardResponse(){return json({ok:false,error:'PRODUCTION_WRITE_GUARD'},423)}
+function validHalfHour(v){return /^\d{4}-\d{2}-\d{2}T\d{2}:(00|30):00(?:Z|[+-]\d{2}:\d{2})$/.test(v)&&Number.isFinite(Date.parse(v))&&Date.parse(v)%1800000===0}
+function validDate(v){return /^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00+09:00'))&&new Date(Date.parse(v+'T00:00:00+09:00')+32400000).toISOString().slice(0,10)===v}
+function todayJst(){return new Date(Date.now()+32400000).toISOString().slice(0,10)}
 
 const jwksCache = new Map();
 
@@ -172,8 +179,8 @@ async function verifyProjectJwt(token, env) {
   const header = decodeJwtPart(parts[0]), payload = decodeJwtPart(parts[1]);
   if (!header || !payload) return null;
   const expectedIss = `${String(env.SUPABASE_URL || '').replace(/\/$/, '')}/auth/v1`;
-  if (!expectedIss || payload.iss !== expectedIss || !audienceOk(payload.aud) || !payload.sub) return null;
-  if (payload.exp && Date.now() / 1000 >= payload.exp) return null;
+  if (!expectedIss || payload.iss !== expectedIss || !audienceOk(payload.aud) || !uuidValid(payload.sub) || payload.role!=='authenticated') return null;
+  const now=Date.now()/1000;if(!Number.isFinite(payload.exp)||now>=payload.exp||(payload.nbf!==undefined&&(!Number.isFinite(payload.nbf)||now<payload.nbf)))return null;
   if (header.alg === 'HS256') {
     if (String(env.DPRO_ALLOW_LEGACY_HS256 || '').toLowerCase() !== 'true') return null;
     return verifyHs256Jwt(token, env.DPRO_AUTH_SECRET || '');
@@ -194,6 +201,9 @@ async function lookupProductionActor(payload, env) {
   const rows = await supabaseFetch(env, 'landscape_user_access', `?user_id=eq.${encodeURIComponent(payload.sub)}&active=eq.true&select=user_id,tenant_id,dpro_role,customer_id,support_scoped&limit=1`);
   const row = rows?.[0];
   if (!row || !['owner','staff','customer','dpro_admin'].includes(row.dpro_role)) return null;
+  if(row.dpro_role==='dpro_admin'&&!row.support_scoped)return null;
+  if(!await activeTenant(env,row.tenant_id))return null;
+  if(row.dpro_role==='customer'){if(!uuidValid(row.customer_id))return null;const customers=await supabaseFetch(env,'landscape_customers',`?id=eq.${encodeURIComponent(row.customer_id)}&tenant_id=eq.${encodeURIComponent(row.tenant_id)}&deleted_at=is.null&select=id&limit=1`);if(!customers?.length)return null;}
   return { user_id: row.user_id, role: row.dpro_role, tenant_id: row.tenant_id, customer_id: row.customer_id || null, assigned_case_ids: [], support_scoped: Boolean(row.support_scoped) };
 }
 
@@ -298,6 +308,7 @@ function completionPhotoStatus(db, caseId) {
 }
 
 async function handlePublicInquiry(request, env) {
+  if(!isDemoEnv(env)&&!requireProductionWrite(env))return guardResponse();
   if (!isDemoEnv(env) && String(env.PUBLIC_INQUIRY_ENABLED || '').toLowerCase() !== 'true') return json({ ok: false, error: 'PUBLIC_INQUIRY_DISABLED' }, 403);
   const body = await readJson(request);
   const name = cleanText(body.name, 80);
@@ -312,7 +323,8 @@ async function handlePublicInquiry(request, env) {
     return json({ ok: true, inquiry_id: id, mode: 'demo' }, 201);
   }
   const tenantId = cleanText(env.PUBLIC_TENANT_ID, 100);
-  if (!tenantId) return json({ ok: false, error: 'PUBLIC_TENANT_NOT_CONFIGURED' }, 503);
+  if (!await activeTenant(env,tenantId)) return json({ ok: false, error: 'PUBLIC_TENANT_NOT_CONFIGURED' }, 503);
+  if(!env.TURNSTILE_SECRET_KEY||String(env.PUBLIC_INQUIRY_GUARD||'').toLowerCase()!=='turnstile')return json({ok:false,error:'BOT_CHECK_NOT_CONFIGURED'},503);
   if (String(env.PUBLIC_INQUIRY_GUARD || '').toLowerCase() === 'turnstile') {
     const token = cleanText(body.turnstile_token, 3000);
     if (!token || !env.TURNSTILE_SECRET_KEY) return json({ ok: false, error: 'BOT_CHECK_REQUIRED' }, 400);
@@ -631,20 +643,19 @@ async function productionCaseView(env, c, actor) {
     supabaseFetch(env,'landscape_completion_approvals',`?case_id=eq.${q}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&limit=1`),
     actor.role === 'staff' ? Promise.resolve([]) : supabaseFetch(env,'landscape_followups',`?case_id=eq.${q}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&order=candidate_date.asc`),
   ]);
-  const visiblePhotos = (photosRaw || []).filter(p => actor.role !== 'customer' || p.shared_with_customer);
+  const visiblePhotos = (photosRaw || []).filter(p => String(p.storage_path||'').startsWith(`${actor.tenant_id}/cases/${c.id}/`) && !String(p.storage_path).split('/').some(x=>x==='.'||x==='..') && (actor.role !== 'customer' || p.shared_with_customer));
   const photos = await Promise.all(visiblePhotos.map(async p => ({ ...p, url: await storageSignedDownload(env, p.storage_path, 900) })));
   let estimates = estimatesRaw || [];
+  if(actor.role==='customer')estimates=estimates.filter(e=>['sent','accepted','returned'].includes(e.status));
   if (actor.role === 'staff') estimates = estimates.map(e => ({id:e.id,version_no:e.version_no,status:e.status}));
   else if (estimates.length) {
     const ids = estimates.map(e=>e.id).filter(Boolean);
     const items = ids.length ? await supabaseFetch(env,'landscape_estimate_items',`?estimate_id=in.(${ids.map(encodeURIComponent).join(',')})&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&order=sort_order.asc`) : [];
     estimates = estimates.map(e => ({...e,items:(items||[]).filter(i=>i.estimate_id===e.id).map(i=>({name:i.item_name,qty:i.qty,unit:i.unit,amount_yen:i.amount_yen,evidence_photo_point_id:i.evidence_photo_point_id}))}));
   }
-  return {
-    ...publicCase(c), customer_request:c.customer_request, site:sites?.[0] || null, photo_points:points || [], photos,
-    surveys: actor.role === 'customer' ? [] : (surveys || []), estimates, schedule:schedule || [], work_logs:workLogs || [],
-    completion:completionRows?.[0] || null, followups:followups || []
-  };
+  const site=sites?.[0]||null;
+  if(actor.role==='customer')return {...publicCase(c),customer_request:c.customer_request,site:site?{name:site.name,address_summary:site.address_summary}:null,photo_points:(points||[]).map(p=>({id:p.id,name:p.name})),photos:photos.map(p=>({id:p.id,photo_point_id:p.photo_point_id,phase:p.phase,caption:p.caption,url:p.url})),surveys:[],estimates:estimates.map(e=>({id:e.id,version_no:e.version_no,status:e.status,total_yen:e.total_yen,customer_note:e.customer_note,items:e.items?.map(i=>({name:i.name,qty:i.qty,unit:i.unit,amount_yen:i.amount_yen}))||[]})),schedule:(schedule||[]).filter(x=>x.status!=='cancelled').map(x=>({id:x.id,type:x.type,start_at:x.start_at,end_at:x.end_at,status:x.status})),work_logs:[],completion:completionRows?.[0]?{status:completionRows[0].status,requested_at:completionRows[0].requested_at,responded_at:completionRows[0].responded_at,response_note:completionRows[0].response_note}:null,followups:(followups||[]).filter(x=>x.owner_approved===true&&['approved','notified','booked','done'].includes(x.status)).map(x=>({id:x.id,category:x.category,candidate_date:x.candidate_date,status:x.status}))};
+  return {...publicCase(c),customer_request:c.customer_request,site,photo_points:points||[],photos,surveys:surveys||[],estimates,schedule:schedule||[],work_logs:workLogs||[],completion:completionRows?.[0]||null,followups:followups||[]};
 }
 
 async function productionCompletionStatus(env, c, actor) {
@@ -654,6 +665,7 @@ async function productionCompletionStatus(env, c, actor) {
     supabaseFetch(env,'landscape_photos',`?case_id=eq.${q}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&deleted_at=is.null&select=photo_point_id,phase`)
   ]);
   const missing=[];
+  if(!(points||[]).length)missing.push('PHOTO_POINTS_REQUIRED');
   for(const p of points||[]){
     if(p.required_before && !(photos||[]).some(x=>x.photo_point_id===p.id&&x.phase==='before')) missing.push(`${p.name}:before`);
     if(p.required_after && !(photos||[]).some(x=>x.photo_point_id===p.id&&x.phase==='after')) missing.push(`${p.name}:after`);
@@ -668,6 +680,7 @@ async function customerLineRef(env, tenantId, customerId) {
 }
 
 async function queueLineNotification(env, actor, c, eventKey, text) {
+  if(!explicitEnabled(env,'LINE_SEND_ENABLED'))return {queued:false,reason:'LINE_SEND_DISABLED'};
   const ref=await customerLineRef(env,actor.tenant_id,c.customer_id);
   if(!ref) return {queued:false,reason:'NO_LINE_USER'};
   try {
@@ -690,7 +703,8 @@ async function sendLinePush(env, recipient, text) {
 }
 
 async function processNotifications(env, actor) {
-  if(!requireRole(actor,['owner','dpro_admin'])) return json({ok:false,error:'ROLE_DENIED'},403);
+  if(!explicitEnabled(env,'LINE_SEND_ENABLED'))return json({ok:false,error:'LINE_SEND_DISABLED'},403);
+  if(!requireRole(actor,['owner'])) return json({ok:false,error:'ROLE_DENIED'},403);
   const rows=await supabaseFetch(env,'landscape_notifications',`?tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&channel=eq.line&status=eq.queued&order=created_at.asc&limit=10`);
   const results=[];
   for(const n of rows||[]){
@@ -727,10 +741,13 @@ async function downloadLineImage(env,messageId) {
 
 async function handleLineWebhook(request, env) {
   if(isDemoEnv(env)) return json({ok:false,error:'LINE_WEBHOOK_DISABLED_IN_DEMO'},403);
+  if(!requireProductionWrite(env))return guardResponse();
+  if(!explicitEnabled(env,'LINE_WEBHOOK_ENABLED'))return json({ok:false,error:'LINE_WEBHOOK_DISABLED'},403);
   if(!env.LINE_CHANNEL_SECRET || !env.PUBLIC_TENANT_ID) return json({ok:false,error:'LINE_NOT_CONFIGURED'},503);
   const raw=await request.text(); const sig=request.headers.get('x-line-signature')||'';
   if(!await verifyLineSignature(raw,sig,env.LINE_CHANNEL_SECRET)) return json({ok:false,error:'LINE_SIGNATURE_INVALID'},401);
   const body=JSON.parse(raw); const events=Array.isArray(body.events)?body.events:[]; const tenantId=cleanText(env.PUBLIC_TENANT_ID,100); const out=[];
+  if(!await activeTenant(env,tenantId))return json({ok:false,error:'PUBLIC_TENANT_NOT_CONFIGURED'},503);
   for(const ev of events){
     const eventId=cleanText(ev.webhookEventId||'',200); if(!eventId){out.push({status:'ignored'});continue}
     const prior=await supabaseFetch(env,'landscape_integration_events',`?provider=eq.line&external_event_id=eq.${encodeURIComponent(eventId)}&select=id,status&limit=1`);
@@ -757,12 +774,13 @@ async function handleProduction(request, env, pathname, actor) {
   if (isMutation(request.method) && !requireProductionWrite(env)) return json({ ok: false, error: 'PRODUCTION_WRITE_GUARD', message: 'PRODUCTION_WRITE_ENABLED=true is required for mutations.' }, 423);
 
   if(pathname===`${API_BASE}/notifications/process` && request.method==='POST') return processNotifications(env,actor);
+  if(pathname===`${API_BASE}/owner-directory`&&request.method==='GET'){if(!requireRole(actor,['owner']))return json({ok:false,error:'ROLE_DENIED'},403);const tenant=encodeURIComponent(actor.tenant_id);const [customers,sites,inquiries]=await Promise.all([supabaseFetch(env,'landscape_customers',`?tenant_id=eq.${tenant}&deleted_at=is.null&select=id,name,phone_normalized&order=name.asc&limit=500`),supabaseFetch(env,'landscape_sites',`?tenant_id=eq.${tenant}&deleted_at=is.null&select=id,customer_id,name,address,address_summary&limit=1000`),supabaseFetch(env,'landscape_inquiries',`?tenant_id=eq.${tenant}&select=id,case_id,contact_name,phone_normalized,message,created_at&order=created_at.desc&limit=500`)]);return json({ok:true,customers,sites,inquiries});}
 
   if (pathname === `${API_BASE}/cases` && request.method === 'GET') {
     let query = `?tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&deleted_at=is.null&select=id,tenant_id,customer_id,site_id,title,category,status,desired_timing,next_action,assigned_staff_ids,updated_at&order=updated_at.desc`;
     if (actor.role === 'customer') query += `&customer_id=eq.${encodeURIComponent(actor.customer_id || '')}`;
     const rows = await supabaseFetch(env, 'landscape_cases', query);
-    const filtered = actor.role === 'staff' ? (rows||[]).filter(c => canAccessCase(actor, c)) : (rows||[]);
+    const filtered = (rows||[]).filter(c => canAccessCase(actor, c));
     return json({ ok: true, cases: filtered.map(publicCase) });
   }
 
@@ -783,6 +801,7 @@ async function handleProduction(request, env, pathname, actor) {
 
   if(tail==='transition'&&request.method==='POST'){
     if(!requireRole(actor,['owner','staff'])) return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request); const to=cleanText(b.to,60);
+    if(['completion_review','completed'].includes(to))return json({ok:false,error:'COMPLETION_WORKFLOW_REQUIRED'},409);
     if(!validateCaseTransition(c.status,to)) return json({ok:false,error:'INVALID_TRANSITION',from:c.status,to,allowed:CASE_TRANSITIONS[c.status]||[]},409);
     if(actor.role==='staff'&&!['surveyed','in_progress','completion_review'].includes(to)) return json({ok:false,error:'STAFF_TRANSITION_DENIED'},403);
     const rows=await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=eq.${encodeURIComponent(c.status)}`,{method:'PATCH',body:JSON.stringify({status:to,next_action:cleanText(b.next_action||'',160),updated_at:nowIso()})});
@@ -799,7 +818,7 @@ async function handleProduction(request, env, pathname, actor) {
   if(tail==='photos'&&request.method==='POST'){
     if(!requireRole(actor,['owner','staff','customer'])) return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request); const pointId=cleanText(b.photo_point_id,120),phase=cleanText(b.phase,30),storagePath=cleanText(b.storage_path,1200);
     const allowed=actor.role==='customer'?['inquiry']:['survey','before','progress','after']; const prefix=`${actor.tenant_id}/cases/${c.id}/${pointId}/${phase}/`;
-    if(!allowed.includes(phase)||!storagePath.startsWith(prefix)) return json({ok:false,error:'PHOTO_VALIDATION_ERROR'},400);
+    if(!allowed.includes(phase)||!storagePath.startsWith(prefix)||!/^[-0-9a-f]{36}\.(jpg|png|webp)$/i.test(storagePath.slice(prefix.length))||!uuidValid(storagePath.slice(prefix.length).split('.')[0])) return json({ok:false,error:'PHOTO_VALIDATION_ERROR'},400);
     const points=await supabaseFetch(env,'landscape_photo_points',`?id=eq.${encodeURIComponent(pointId)}&case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&select=id&limit=1`); if(!points?.length)return json({ok:false,error:'PHOTO_POINT_NOT_FOUND'},404);
     const rows=await supabaseFetch(env,'landscape_photos','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,photo_point_id:pointId,phase,storage_path:storagePath,caption:cleanText(b.caption,240),shared_with_customer:actor.role==='customer'?true:Boolean(b.shared_with_customer),created_by:actor.user_id}])});
     const row=rows?.[0]; await auditProduction(env,actor,'photo_create','photo',row?.id,{case_id:c.id,phase,photo_point_id:pointId}); return json({ok:true,photo:{...row,url:await storageSignedDownload(env,storagePath,900)}},201);
@@ -828,7 +847,8 @@ async function handleProduction(request, env, pathname, actor) {
   }
 
   if(tail==='schedule'&&request.method==='POST'){
-    if(!requireRole(actor,['owner']))return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request),start=cleanText(b.start_at,80),end=cleanText(b.end_at,80); if(!start||!end||Number.isNaN(Date.parse(start))||Number.isNaN(Date.parse(end))||Date.parse(end)<=Date.parse(start))return json({ok:false,error:'SCHEDULE_TIME_INVALID'},400); const staff=Array.isArray(b.staff_ids)?b.staff_ids.slice(0,20).map(x=>cleanText(x,100)).filter(Boolean):[]; const rows=await supabaseFetch(env,'landscape_schedule_events','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,type:cleanText(b.type||'work',30),start_at:start,end_at:end,status:'confirmed',staff_ids:staff}])}); const assigned=[...new Set([...(Array.isArray(c.assigned_staff_ids)?c.assigned_staff_ids:[]),...staff])]; await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}`,{method:'PATCH',body:JSON.stringify({assigned_staff_ids:assigned,updated_at:nowIso()})}); await auditProduction(env,actor,'schedule_create','schedule_event',rows?.[0]?.id,{case_id:c.id}); return json({ok:true,schedule:rows?.[0]},201);
+    if(!requireRole(actor,['owner']))return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request),start=cleanText(b.start_at,80),end=cleanText(b.end_at,80); if(!validHalfHour(start)||!validHalfHour(end)||Date.parse(start)<Date.now()||Date.parse(end)<=Date.parse(start)||!['survey','work','visit','followup'].includes(b.type||'work'))return json({ok:false,error:'SCHEDULE_TIME_INVALID'},400); const staff=Array.isArray(b.staff_ids)?[...new Set(b.staff_ids.map(x=>cleanText(x,100)))]:[];if(staff.length>20||staff.some(x=>!uuidValid(x)))return json({ok:false,error:'STAFF_INVALID'},400);
+    if(staff.length){const members=await supabaseFetch(env,'landscape_user_access',`?tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&active=eq.true&dpro_role=eq.staff&user_id=in.(${staff.map(encodeURIComponent).join(',')})&select=user_id`);if(staff.some(id=>!(members||[]).some(x=>x.user_id===id)))return json({ok:false,error:'STAFF_INVALID'},400);const existing=await supabaseFetch(env,'landscape_schedule_events',`?tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=in.(tentative,confirmed,reschedule_requested)&start_at=lt.${encodeURIComponent(end)}&end_at=gt.${encodeURIComponent(start)}&select=staff_ids`);if((existing||[]).some(x=>(x.staff_ids||[]).some(id=>staff.includes(id))))return json({ok:false,error:'SCHEDULE_CONFLICT'},409);} const rows=await supabaseFetch(env,'landscape_schedule_events','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,type:cleanText(b.type||'work',30),start_at:start,end_at:end,status:'confirmed',staff_ids:staff}])}); const assigned=[...new Set([...(Array.isArray(c.assigned_staff_ids)?c.assigned_staff_ids:[]),...staff])]; await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}`,{method:'PATCH',body:JSON.stringify({assigned_staff_ids:assigned,updated_at:nowIso()})}); await auditProduction(env,actor,'schedule_create','schedule_event',rows?.[0]?.id,{case_id:c.id}); return json({ok:true,schedule:rows?.[0]},201);
   }
 
   if(tail==='work-log'&&request.method==='POST'){
@@ -836,15 +856,15 @@ async function handleProduction(request, env, pathname, actor) {
   }
 
   if(tail==='completion/submit'&&request.method==='POST'){
-    if(!requireRole(actor,['owner','staff']))return json({ok:false,error:'ROLE_DENIED'},403); const check=await productionCompletionStatus(env,c,actor); if(!check.ok)return json({ok:false,error:'REQUIRED_PHOTOS_MISSING',missing:check.missing},409); const rows=await supabaseFetch(env,'landscape_completion_approvals','?on_conflict=case_id',{method:'POST',headers:{prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,status:'pending',requested_at:nowIso()}])}); let caseRow=c; if(c.status==='in_progress'){const cr=await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}&status=eq.in_progress`,{method:'PATCH',body:JSON.stringify({status:'completion_review',updated_at:nowIso()})});caseRow=cr?.[0]||c} await auditProduction(env,actor,'completion_submit','completion_approval',rows?.[0]?.id,{case_id:c.id}); const notification=await queueLineNotification(env,actor,c,`completion_pending:${c.id}`,`「${c.title}」の施工後写真と完了内容をご確認ください。`); return json({ok:true,approval:rows?.[0],case:publicCase(caseRow),notification});
+    if(!requireRole(actor,['owner','staff']))return json({ok:false,error:'ROLE_DENIED'},403); if(c.status!=='in_progress')return json({ok:false,error:'COMPLETION_STATE_INVALID'},409); const check=await productionCompletionStatus(env,c,actor); if(!check.ok)return json({ok:false,error:'REQUIRED_PHOTOS_MISSING',missing:check.missing},409); const rows=await supabaseFetch(env,'landscape_completion_approvals','?on_conflict=case_id',{method:'POST',headers:{prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,status:'pending',requested_at:nowIso()}])}); let caseRow=c; if(c.status==='in_progress'){const cr=await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}&status=eq.in_progress`,{method:'PATCH',body:JSON.stringify({status:'completion_review',updated_at:nowIso()})});caseRow=cr?.[0]||c} await auditProduction(env,actor,'completion_submit','completion_approval',rows?.[0]?.id,{case_id:c.id}); const notification=await queueLineNotification(env,actor,c,`completion_pending:${c.id}`,`「${c.title}」の施工後写真と完了内容をご確認ください。`); return json({ok:true,approval:rows?.[0],case:publicCase(caseRow),notification});
   }
 
   if(tail==='completion/respond'&&request.method==='POST'){
-    if(!requireRole(actor,['customer']))return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request),decision=cleanText(b.decision,20);if(!['approved','returned'].includes(decision))return json({ok:false,error:'DECISION_INVALID'},400);const rows=await supabaseFetch(env,'landscape_completion_approvals',`?case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=eq.pending`,{method:'PATCH',body:JSON.stringify({status:decision,responded_at:nowIso(),response_note:cleanText(b.note,1000)})});if(!rows?.length)return json({ok:false,error:'COMPLETION_NOT_RESPONDABLE'},409);let caseRow=c;if(decision==='approved'){const cr=await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}`,{method:'PATCH',body:JSON.stringify({status:'completed',next_action:'季節アフター候補を確認',updated_at:nowIso()})});caseRow=cr?.[0]||c}await auditProduction(env,actor,'completion_respond','completion_approval',rows[0].id,{decision});return json({ok:true,approval:rows[0],case:publicCase(caseRow)});
+    if(!requireRole(actor,['customer']))return json({ok:false,error:'ROLE_DENIED'},403); if(c.status!=='completion_review')return json({ok:false,error:'COMPLETION_STATE_INVALID'},409); const b=await readJson(request),decision=cleanText(b.decision,20);if(!['approved','returned'].includes(decision))return json({ok:false,error:'DECISION_INVALID'},400);const rows=await supabaseFetch(env,'landscape_completion_approvals',`?case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=eq.pending`,{method:'PATCH',body:JSON.stringify({status:decision,responded_at:nowIso(),response_note:cleanText(b.note,1000)})});if(!rows?.length)return json({ok:false,error:'COMPLETION_NOT_RESPONDABLE'},409);let caseRow=c;if(decision==='approved'){const cr=await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}`,{method:'PATCH',body:JSON.stringify({status:'completed',next_action:'季節アフター候補を確認',updated_at:nowIso()})});caseRow=cr?.[0]||c}await auditProduction(env,actor,'completion_respond','completion_approval',rows[0].id,{decision});return json({ok:true,approval:rows[0],case:publicCase(caseRow)});
   }
 
   if(tail==='followup'&&request.method==='POST'){
-    if(!requireRole(actor,['owner']))return json({ok:false,error:'ROLE_DENIED'},403);const b=await readJson(request),date=cleanText(b.candidate_date,20);if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return json({ok:false,error:'FOLLOWUP_DATE_INVALID'},400);const rows=await supabaseFetch(env,'landscape_followups','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,category:cleanText(b.category||'seasonal_check',60),candidate_date:date,status:'candidate',owner_approved:false,note:cleanText(b.note,500)}])});await auditProduction(env,actor,'followup_candidate_create','followup',rows?.[0]?.id,{});return json({ok:true,followup:rows?.[0]},201);
+    if(!requireRole(actor,['owner']))return json({ok:false,error:'ROLE_DENIED'},403);const b=await readJson(request),date=cleanText(b.candidate_date,20);if(!validDate(date)||date<todayJst())return json({ok:false,error:'FOLLOWUP_DATE_INVALID'},400);const rows=await supabaseFetch(env,'landscape_followups','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,category:cleanText(b.category||'seasonal_check',60),candidate_date:date,status:'candidate',owner_approved:false,note:cleanText(b.note,500)}])});await auditProduction(env,actor,'followup_candidate_create','followup',rows?.[0]?.id,{});return json({ok:true,followup:rows?.[0]},201);
   }
 
   const followApprove=tail.match(/^followup\/([^/]+)\/approve$/);if(followApprove&&request.method==='POST'){

@@ -1,0 +1,5 @@
+# R4 production safety candidate (2026-12-12)
+Public R4 remains unchanged. Worker candidate only, isolated branch.
+Changes: explicit write guards for public inquiry and LINE webhook, default disabled LINE send/webhook, active tenant + scoped actor verification, customer output minimization, owner directory read endpoint, completion transition checks, schedule grid/member/conflict checks, past followup rejection.
+No production deploy or DB migration. Tests use synthetic JWT and mocked HTTP; not live authentication or storage. Existing real tenant onboarding remains required.
+Remaining blockers: transactional scheduling (race-safe), transactional case/initial photo point and completion writes, actual object existence verification, estimate atomicity, customer/site registration and conversion UI, recurring/cost ledger and staff/company settings persistence, production role frontend wiring, full QA47 and real tenant E2E. LINE idempotency/tenant binding and full safety review before any enabling. No final lock.
