@@ -30,6 +30,7 @@ with sync_playwright() as p:
      elif path=='/owner-directory':out={'customers':customers,'inquiries':[],'sites':[]}
      elif path=='/owner-settings':out={'company':company,'staff':staff,'staff_provisioning':'contract_admin_only'}
      elif path=='/owner-planning':out={'cases':[case]}
+     elif path=='/system-check':out={'checks':[{'id':'fixture','status':'PASS','detail':'mock only'}]}
     elif m=='POST':
      writes.append((path,body))
      if deny:out={'ok':False,'error':'PRODUCTION_WRITE_GUARD'};status=423
@@ -70,7 +71,10 @@ with sync_playwright() as p:
   pg.goto(BASE+'owner.html')
   expect(pg.locator('#ownerUiRelease')).to_have_text('BODY R4｜業務別表示')
   expect(pg.locator('#modeBadge')).to_have_text('PRODUCTION')
-  assert not pg.locator('#reset').is_visible()
+  expect(pg.locator('#reset')).to_be_hidden()
+  expect(pg.locator('#reset')).to_be_disabled()
+  assert pg.locator('#reset').evaluate('(el)=>el.onclick===null')
+  assert pg.evaluate("async()=>{try{await (await import('./app-core.js')).api('/demo/prepare',{method:'POST',role:'owner',body:{}});return 'unexpected success'}catch(e){return e.message}}")=='DEMO_ENDPOINT_DISABLED_IN_PRODUCTION'
   expect(pg.locator('#ownerDashboardLinks')).to_be_visible()
   view('ownerDirectory')
   expect(pg.locator('#directoryList')).to_contain_text('既存顧客')
@@ -115,12 +119,23 @@ with sync_playwright() as p:
   assert not blocked,blocked
   assert not errors,errors
   print(f'PASS production-mode owner UI contract {width}px (mock HTTP, no real credentials)',flush=True)
+  pg.goto(BASE+'system-check.html')
+  expect(pg.locator('#summary')).to_contain_text('全blocking check PASS')
+  expect(pg.locator('#prepare')).to_be_hidden()
+  expect(pg.locator('#prepare')).to_be_disabled()
+  assert pg.locator('#prepare').evaluate('(el)=>el.onclick===null')
+  assert not any(x[0]=='/demo/prepare' for x in writes)
+  assert not blocked,blocked
+  assert not errors,errors
+  print(f'PASS production reset UI and API guard {width}px',flush=True)
   enabled=False
   pg.goto(BASE+'owner.html')
   expect(pg.locator('#detail > h3')).to_have_text('検証案件')
   assert not pg.locator('#ownerDashboardLinks').is_visible()
   assert not pg.locator('#ownerDirectory').is_visible()
   assert not pg.locator('#ownerSettings').is_visible()
+  expect(pg.locator('#reset')).to_be_hidden()
+  expect(pg.locator('#reset')).to_be_disabled()
   print(f'PASS explicit enablement gate {width}px',flush=True)
   ctx.close()
  browser.close()
