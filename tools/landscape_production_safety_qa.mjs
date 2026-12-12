@@ -15,6 +15,8 @@ globalThis.fetch=async(url,init={})=>{
  assert.equal(u.origin,env.SUPABASE_URL,'real network forbidden');
  assert.ok(u.pathname.startsWith('/rest/v1/'),'unexpected external service');
  let out=[];
+ if(t==='landscape_estimate_create_r4'){const p=JSON.parse(init.body);assert.equal(p.p_tenant,tenant);assert.equal(p.p_actor,owner);assert.equal(p.p_case,c);return Response.json({ok:true,estimate:{id:id(14),total_yen:1000,items:p.p_items}})}
+ if(t==='landscape_completion_r4'){const p=JSON.parse(init.body);assert.equal(p.p_tenant,tenant);assert.equal(p.p_case,c);assert.equal(p.p_actor,customer);return Response.json({ok:true,approval:{id:id(15),status:p.p_action},case:{...row,status:p.p_action==='returned'?'in_progress':'completed'}})}
  if(t==='landscape_schedule_create_r4'){const p=JSON.parse(init.body);assert.equal(p.p_tenant,tenant);assert.equal(p.p_actor,owner);assert.equal(p.p_case,c);return Response.json(!member?{ok:false,error:'STAFF_INVALID'}:conflict?{ok:false,error:'SCHEDULE_CONFLICT'}:{ok:true,schedule:{id:id(12)}})}
  if(t==='landscape_case_create_r4'){const p=JSON.parse(init.body);assert.equal(p.p_tenant,tenant);assert.equal(p.p_actor,owner);assert.equal(p.p_customer,cust);return Response.json({ok:true,case:{...row,status:'inquiry'}})}
  if(t==='landscape_user_access'){if(q.has('user_id')&&q.get('user_id').startsWith('in.'))out=member?[{user_id:staff}]:[];else{const user=q.get('user_id')?.slice(3);if(roles.has(user))out=[{user_id:user,tenant_id:tenant,dpro_role:roles.get(user),customer_id:user===customer?cust:null,support_scoped:scope}];}}
@@ -60,4 +62,7 @@ await test('valid schedule accepted in mock only',async()=>code(await req('/case
 await test('past followup denied',async()=>code(await req('/cases/'+c+'/followup',{body:{candidate_date:'2000-01-01'}}),400,'FOLLOWUP_DATE_INVALID'));
 await test('case create uses atomic RPC and server tenant',async()=>{code(await req('/cases',{body:{customer_id:cust,site_name:'架空庭',title:'架空案件',tenant_id:other}}),201);assert.equal(calls.filter(x=>x.m==='POST').length,1);assert.equal(calls.at(-1).table,'landscape_case_create_r4')});
 await test('schedule writes only atomic RPC',async()=>{code(await req('/cases/'+c+'/schedule',{body:valid}),201);assert.equal(calls.filter(x=>x.m!=='GET').length,1);assert.equal(calls.at(-1).table,'landscape_schedule_create_r4')});
+await test('estimate create atomic RPC only',async()=>{code(await req('/cases/'+c+'/estimate',{body:{items:[{name:'剪定',qty:1,amount_yen:1000}]}}),201);assert.equal(calls.filter(x=>x.m!=='GET').length,1);assert.equal(calls.at(-1).table,'landscape_estimate_create_r4')});
+await test('negative estimate rejected before RPC',async()=>{code(await req('/cases/'+c+'/estimate',{body:{items:[{name:'剪定',qty:1,amount_yen:-1}]}}),400,'ESTIMATE_ITEMS_REQUIRED');assert.equal(calls.filter(x=>x.m!=='GET').length,0)});
+await test('completion return atomic RPC only',async()=>{caseState='completion_review';const r=await req('/cases/'+c+'/completion/respond',{user:customer,body:{decision:'returned'}});code(r,200);assert.equal(r.body.case.status,'in_progress');assert.equal(calls.filter(x=>x.m!=='GET').length,1);assert.equal(calls.at(-1).table,'landscape_completion_r4');caseState='in_progress'});
 console.log('TOTAL '+count+' PASS — mocked production worker; no live writes or LINE.');

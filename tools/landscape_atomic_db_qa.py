@@ -68,4 +68,54 @@ print("PASS concurrent overlap: exactly one commit and one conflict")
 assert result(schedule(start="10:00",end="11:00"))["ok"]
 assert psql(f"select count(*) from {sc}.landscape_audit_events where action='schedule_create';")=="2"
 print("PASS adjacent appointment and atomic audit")
-print("TOTAL 7 PostgreSQL transaction check groups PASS")
+psql(Path("sql-candidates/landscape_r4_atomic_estimate_completion.sql").read_text())
+assert psql(f"select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='{sc}' and p.proname in ('landscape_estimate_create_r4','landscape_completion_r4') and (has_function_privilege('anon',p.oid,'EXECUTE') or has_function_privilege('authenticated',p.oid,'EXECUTE') or not has_function_privilege('service_role',p.oid,'EXECUTE'));")=="0"
+print("PASS estimate/completion RPC grants")
+def estimate(actor=O,amount=1000):
+    items=json.dumps([{"name":"work","qty":1,"amount_yen":amount}])
+    return f"select {sc}.landscape_estimate_create_r4('{T}','{actor}','{cid}','{items}'::jsonb,'test');"
+assert result(estimate(actor=S))["error"]=="ROLE_DENIED"
+assert result(estimate(amount=-1))["error"]=="ESTIMATE_ITEMS_REQUIRED"
+with ThreadPoolExecutor(max_workers=2) as pool:
+    futures=[pool.submit(psql,"set role service_role;begin;"+estimate()+"select pg_sleep(0.5);commit;") for _ in range(2)]
+    estimates=[json.loads(f.result().splitlines()[0]) for f in futures]
+assert sorted(x["estimate"]["version_no"] for x in estimates)==[1,2]
+assert psql(f"select count(*) from {sc}.landscape_estimate_items;")=="2"
+print("PASS concurrent estimate versions and validation")
+psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as $begin raise exception 'QA_INDUCED';end;$;
+create trigger qa_fail_audit before insert on {sc}.landscape_audit_events for each row execute function {sc}.qa_fail_audit();""")
+assert "QA_INDUCED" in psql("set role service_role;"+estimate(),fail=True)
+assert psql(f"select count(*) from {sc}.landscape_estimates;select count(*) from {sc}.landscape_estimate_items;")=="2\n2"
+psql(f"drop trigger qa_fail_audit on {sc}.landscape_audit_events;drop function {sc}.qa_fail_audit();")
+print("PASS estimate header/items rollback")
+CU,CU2=uid(30),uid(31)
+psql(f"""insert into auth.users values('{CU}'),('{CU2}');
+insert into {sc}.landscape_user_access(user_id,tenant_id,dpro_role,customer_id) values('{CU}','{T}','customer','{C}'),('{CU2}','{U}','customer','{D}');
+update {sc}.landscape_cases set status='in_progress' where id='{cid}';""")
+def complete(actor,action):
+    return f"select {sc}.landscape_completion_r4('{T}','{actor}','{cid}','{action}','fixture');"
+assert result(complete(S2,"submit"))["error"]=="ROLE_DENIED"
+assert result(complete(CU,"submit"))["error"]=="ROLE_DENIED"
+assert result(complete(O,"submit"))["error"]=="REQUIRED_PHOTOS_MISSING"
+point=psql(f"select id from {sc}.landscape_photo_points where case_id='{cid}';")
+psql(f"""insert into {sc}.landscape_photos(tenant_id,case_id,photo_point_id,phase,storage_path,shared_with_customer) values('{T}','{cid}','{point}','before','fixture-before',true),('{T}','{cid}','{point}','after','fixture-after',true);""")
+assert result(complete(S,"submit"))["case"]["status"]=="completion_review"
+assert result(complete(O,"submit"))["error"]=="COMPLETION_STATE_INVALID"
+assert result(complete(CU2,"approved"))["error"]=="ROLE_DENIED"
+assert result(complete(CU,"returned"))["case"]["status"]=="in_progress"
+assert result(complete(S,"submit"))["approval"]["response_note"] is None
+print("PASS completion scope, required photo metadata and return/resubmit")
+psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as $begin raise exception 'QA_INDUCED';end;$;
+create trigger qa_fail_audit before insert on {sc}.landscape_audit_events for each row execute function {sc}.qa_fail_audit();""")
+assert "QA_INDUCED" in psql("set role service_role;"+complete(CU,"approved"),fail=True)
+assert psql(f"select status from {sc}.landscape_cases where id='{cid}';select status from {sc}.landscape_completion_approvals where case_id='{cid}';")=="completion_review\npending"
+psql(f"drop trigger qa_fail_audit on {sc}.landscape_audit_events;drop function {sc}.qa_fail_audit();")
+print("PASS completion atomic rollback")
+with ThreadPoolExecutor(max_workers=2) as pool:
+    futures=[pool.submit(psql,"set role service_role;begin;"+complete(CU,"approved")+"select pg_sleep(0.5);commit;") for _ in range(2)]
+    approvals=[json.loads(f.result().splitlines()[0]) for f in futures]
+assert sum(x["ok"] for x in approvals)==1,approvals
+assert [x["error"] for x in approvals if not x["ok"]]==["COMPLETION_STATE_INVALID"]
+assert psql(f"select status from {sc}.landscape_cases where id='{cid}';")=="completed"
+print("PASS concurrent approval exactly once")
+print("TOTAL 13 PostgreSQL transaction check groups PASS")

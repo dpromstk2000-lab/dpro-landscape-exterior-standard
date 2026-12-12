@@ -1,6 +1,6 @@
 const API_BASE = '/api/landscape/v1';
 const SYSTEM_ID = 'dpro_landscape_exterior';
-const SYSTEM_VERSION = '1.0.2-r4-atomic-candidate';
+const SYSTEM_VERSION = '1.0.3-r4-atomic-candidate';
 const DEMO_TENANT_ID = 'demo-landscape-001';
 
 const memory = globalThis.__DPRO_LANDSCAPE_MEMORY__ || (globalThis.__DPRO_LANDSCAPE_MEMORY__ = new Map());
@@ -773,7 +773,7 @@ async function handleLineWebhook(request, env) {
 async function atomicProductionResult(env,name,args,key){
   const r=await supabaseFetch(env,'rpc/'+name,'',{method:'POST',body:JSON.stringify(args)});
   if(r?.ok===true&&r[key]?.id)return json({ok:true,[key]:key==='case'?publicCase(r[key]):r[key]},201);
-  const status={VALIDATION_ERROR:400,SCHEDULE_TIME_INVALID:400,STAFF_INVALID:400,CUSTOMER_SITE_MISMATCH:400,SITE_NAME_REQUIRED:400,ROLE_DENIED:403,TENANT_DENIED:403,CASE_NOT_FOUND:404,INQUIRY_NOT_AVAILABLE:409,SCHEDULE_CONFLICT:409}[r?.error];
+  const status={VALIDATION_ERROR:400,SCHEDULE_TIME_INVALID:400,STAFF_INVALID:400,CUSTOMER_SITE_MISMATCH:400,SITE_NAME_REQUIRED:400,ROLE_DENIED:403,TENANT_DENIED:403,CASE_NOT_FOUND:404,INQUIRY_NOT_AVAILABLE:409,SCHEDULE_CONFLICT:409,ESTIMATE_ITEMS_REQUIRED:400,ESTIMATE_EVIDENCE_POINT_INVALID:400,COMPLETION_STATE_INVALID:409,COMPLETION_NOT_RESPONDABLE:409,REQUIRED_PHOTOS_MISSING:409}[r?.error];
   if(r?.ok===false&&status)return json({ok:false,error:r.error},status);
   throw Error('ATOMIC_RPC_INVALID_RESPONSE');
 }
@@ -834,13 +834,12 @@ async function handleProduction(request, env, pathname, actor) {
   }
 
   if(tail==='estimate'&&request.method==='POST'){
-    if(!requireRole(actor,['owner'])) return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request); const items=Array.isArray(b.items)?b.items.slice(0,50).map((x,i)=>({name:cleanText(x.name,120),qty:Number(x.qty||1),unit:cleanText(x.unit||'',30)||null,amount_yen:Math.max(0,Math.round(Number(x.amount_yen||0))),evidence_photo_point_id:cleanText(x.evidence_photo_point_id||'',120)||null,sort_order:i})):[];
-    if(!items.length||items.some(x=>!x.name||!Number.isFinite(x.amount_yen))) return json({ok:false,error:'ESTIMATE_ITEMS_REQUIRED'},400);
-    for(const x of items.filter(x=>x.evidence_photo_point_id)){const pp=await supabaseFetch(env,'landscape_photo_points',`?id=eq.${encodeURIComponent(x.evidence_photo_point_id)}&case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&select=id&limit=1`);if(!pp?.length)return json({ok:false,error:'ESTIMATE_EVIDENCE_POINT_INVALID'},400)}
-    const existing=await supabaseFetch(env,'landscape_estimates',`?case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&select=version_no&order=version_no.desc&limit=1`); const version=(existing?.[0]?.version_no||0)+1;
-    const erows=await supabaseFetch(env,'landscape_estimates','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,version_no:version,status:'draft',total_yen:items.reduce((a,x)=>a+x.amount_yen,0),customer_note:cleanText(b.customer_note,1000)}])}); const e=erows?.[0];
-    try{await supabaseFetch(env,'landscape_estimate_items','',{method:'POST',body:JSON.stringify(items.map(x=>({tenant_id:actor.tenant_id,estimate_id:e.id,item_name:x.name,qty:x.qty,unit:x.unit,amount_yen:x.amount_yen,evidence_photo_point_id:x.evidence_photo_point_id,sort_order:x.sort_order})))})}catch(err){await supabaseFetch(env,'landscape_estimates',`?id=eq.${encodeURIComponent(e.id)}`,{method:'DELETE'}).catch(()=>{});throw err}
-    await auditProduction(env,actor,'estimate_version_create','estimate',e.id,{version_no:version}); return json({ok:true,estimate:{...e,items}},201);
+    if(!requireRole(actor,['owner']))return json({ok:false,error:'ROLE_DENIED'},403);
+    const b=await readJson(request);
+    if(!Array.isArray(b.items)||!b.items.length||b.items.length>50)return json({ok:false,error:'ESTIMATE_ITEMS_REQUIRED'},400);
+    const items=b.items.map(x=>({name:cleanText(x?.name,120),qty:Number(x?.qty??1),unit:cleanText(x?.unit,30),amount_yen:Number(x?.amount_yen),evidence_photo_point_id:cleanText(x?.evidence_photo_point_id,120)||null}));
+    if(items.some(x=>!x.name||!Number.isFinite(x.qty)||x.qty<0.01||x.qty>99999999.99||!Number.isSafeInteger(x.amount_yen)||x.amount_yen<0||x.amount_yen>100000000))return json({ok:false,error:'ESTIMATE_ITEMS_REQUIRED'},400);
+    return atomicProductionResult(env,'landscape_estimate_create_r4',{p_tenant:actor.tenant_id,p_actor:actor.user_id,p_case:c.id,p_items:items,p_note:cleanText(b.customer_note,1000)},'estimate');
   }
 
   const estimateSend=tail.match(/^estimate\/([^/]+)\/send$/); if(estimateSend&&request.method==='POST'){
@@ -860,12 +859,18 @@ async function handleProduction(request, env, pathname, actor) {
     if(!requireRole(actor,['owner','staff']))return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request),progress=Math.max(0,Math.min(100,Math.round(Number(b.progress||0)))); const rows=await supabaseFetch(env,'landscape_work_logs','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,staff_id:actor.user_id,progress,note:cleanText(b.note,1500)}])}); await auditProduction(env,actor,'work_log_create','work_log',rows?.[0]?.id,{progress}); return json({ok:true,work_log:rows?.[0]},201);
   }
 
-  if(tail==='completion/submit'&&request.method==='POST'){
-    if(!requireRole(actor,['owner','staff']))return json({ok:false,error:'ROLE_DENIED'},403); if(c.status!=='in_progress')return json({ok:false,error:'COMPLETION_STATE_INVALID'},409); const check=await productionCompletionStatus(env,c,actor); if(!check.ok)return json({ok:false,error:'REQUIRED_PHOTOS_MISSING',missing:check.missing},409); const rows=await supabaseFetch(env,'landscape_completion_approvals','?on_conflict=case_id',{method:'POST',headers:{prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,status:'pending',requested_at:nowIso()}])}); let caseRow=c; if(c.status==='in_progress'){const cr=await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}&status=eq.in_progress`,{method:'PATCH',body:JSON.stringify({status:'completion_review',updated_at:nowIso()})});caseRow=cr?.[0]||c} await auditProduction(env,actor,'completion_submit','completion_approval',rows?.[0]?.id,{case_id:c.id}); const notification=await queueLineNotification(env,actor,c,`completion_pending:${c.id}`,`「${c.title}」の施工後写真と完了内容をご確認ください。`); return json({ok:true,approval:rows?.[0],case:publicCase(caseRow),notification});
-  }
-
-  if(tail==='completion/respond'&&request.method==='POST'){
-    if(!requireRole(actor,['customer']))return json({ok:false,error:'ROLE_DENIED'},403); if(c.status!=='completion_review')return json({ok:false,error:'COMPLETION_STATE_INVALID'},409); const b=await readJson(request),decision=cleanText(b.decision,20);if(!['approved','returned'].includes(decision))return json({ok:false,error:'DECISION_INVALID'},400);const rows=await supabaseFetch(env,'landscape_completion_approvals',`?case_id=eq.${encodeURIComponent(c.id)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=eq.pending`,{method:'PATCH',body:JSON.stringify({status:decision,responded_at:nowIso(),response_note:cleanText(b.note,1000)})});if(!rows?.length)return json({ok:false,error:'COMPLETION_NOT_RESPONDABLE'},409);let caseRow=c;if(decision==='approved'){const cr=await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}`,{method:'PATCH',body:JSON.stringify({status:'completed',next_action:'季節アフター候補を確認',updated_at:nowIso()})});caseRow=cr?.[0]||c}await auditProduction(env,actor,'completion_respond','completion_approval',rows[0].id,{decision});return json({ok:true,approval:rows[0],case:publicCase(caseRow)});
+  if((tail==='completion/submit'||tail==='completion/respond')&&request.method==='POST'){
+    const submit=tail==='completion/submit';
+    if(!requireRole(actor,submit?['owner','staff']:['customer']))return json({ok:false,error:'ROLE_DENIED'},403);
+    if(c.status!==(submit?'in_progress':'completion_review'))return json({ok:false,error:'COMPLETION_STATE_INVALID'},409);
+    const b=submit?{}:await readJson(request),action=submit?'submit':cleanText(b.decision,20);
+    if(!submit&&!['approved','returned'].includes(action))return json({ok:false,error:'DECISION_INVALID'},400);
+    if(submit){const check=await productionCompletionStatus(env,c,actor);if(!check.ok)return json({ok:false,error:'REQUIRED_PHOTOS_MISSING',missing:check.missing},409);}
+    const r=await supabaseFetch(env,'rpc/landscape_completion_r4','',{method:'POST',body:JSON.stringify({p_tenant:actor.tenant_id,p_actor:actor.user_id,p_case:c.id,p_action:action,p_note:cleanText(b.note,1000)})});
+    if(r?.ok!==true||!r?.approval?.id||!r?.case?.id){const status={ROLE_DENIED:403,TENANT_DENIED:403,CASE_NOT_FOUND:404,COMPLETION_STATE_INVALID:409,COMPLETION_NOT_RESPONDABLE:409,REQUIRED_PHOTOS_MISSING:409,VALIDATION_ERROR:400}[r?.error];if(r?.ok===false&&status)return json({ok:false,error:r.error,...(Array.isArray(r.missing)?{missing:r.missing}:{})},status);throw Error('ATOMIC_RPC_INVALID_RESPONSE');}
+    let notification;
+    if(submit)notification=await queueLineNotification(env,actor,c,'completion_pending:'+r.approval.id+':'+r.approval.requested_at,'「'+c.title+'」の施工後写真と完了内容をご確認ください。').catch(()=>({queued:false,reason:'QUEUE_FAILED'}));
+    return json({ok:true,approval:actor.role==='customer'?{status:r.approval.status,requested_at:r.approval.requested_at,responded_at:r.approval.responded_at,response_note:r.approval.response_note}:r.approval,case:publicCase(r.case),...(submit?{notification}:{})});
   }
 
   if(tail==='followup'&&request.method==='POST'){
