@@ -1,6 +1,6 @@
 const API_BASE = '/api/landscape/v1';
 const SYSTEM_ID = 'dpro_landscape_exterior';
-const SYSTEM_VERSION = '1.0.1-r4-safety-candidate';
+const SYSTEM_VERSION = '1.0.2-r4-atomic-candidate';
 const DEMO_TENANT_ID = 'demo-landscape-001';
 
 const memory = globalThis.__DPRO_LANDSCAPE_MEMORY__ || (globalThis.__DPRO_LANDSCAPE_MEMORY__ = new Map());
@@ -770,6 +770,13 @@ async function handleLineWebhook(request, env) {
   return json({ok:true,events:out});
 }
 
+async function atomicProductionResult(env,name,args,key){
+  const r=await supabaseFetch(env,'rpc/'+name,'',{method:'POST',body:JSON.stringify(args)});
+  if(r?.ok===true&&r[key]?.id)return json({ok:true,[key]:key==='case'?publicCase(r[key]):r[key]},201);
+  const status={VALIDATION_ERROR:400,SCHEDULE_TIME_INVALID:400,STAFF_INVALID:400,CUSTOMER_SITE_MISMATCH:400,SITE_NAME_REQUIRED:400,ROLE_DENIED:403,TENANT_DENIED:403,CASE_NOT_FOUND:404,INQUIRY_NOT_AVAILABLE:409,SCHEDULE_CONFLICT:409}[r?.error];
+  if(r?.ok===false&&status)return json({ok:false,error:r.error},status);
+  throw Error('ATOMIC_RPC_INVALID_RESPONSE');
+}
 async function handleProduction(request, env, pathname, actor) {
   if (isMutation(request.method) && !requireProductionWrite(env)) return json({ ok: false, error: 'PRODUCTION_WRITE_GUARD', message: 'PRODUCTION_WRITE_ENABLED=true is required for mutations.' }, 423);
 
@@ -786,12 +793,10 @@ async function handleProduction(request, env, pathname, actor) {
 
   if(pathname===`${API_BASE}/cases` && request.method==='POST'){
     if(!requireRole(actor,['owner'])) return json({ok:false,error:'ROLE_DENIED'},403);
-    const b=await readJson(request); const customerId=cleanText(b.customer_id,100),siteId=cleanText(b.site_id,100);
-    const pair=await supabaseFetch(env,'landscape_sites',`?id=eq.${encodeURIComponent(siteId)}&customer_id=eq.${encodeURIComponent(customerId)}&tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&deleted_at=is.null&select=id&limit=1`);
-    if(!pair?.length) return json({ok:false,error:'CUSTOMER_SITE_MISMATCH'},400);
-    const title=cleanText(b.title,120); if(!title) return json({ok:false,error:'TITLE_REQUIRED'},400);
-    const rows=await supabaseFetch(env,'landscape_cases','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,customer_id:customerId,site_id:siteId,title,category:cleanText(b.category,80)||'外構',status:'inquiry',desired_timing:cleanText(b.desired_timing,80),customer_request:cleanText(b.customer_request,1000),assigned_staff_ids:[],next_action:'現調候補を設定'}])});
-    const c=rows?.[0]; await auditProduction(env,actor,'case_create','case',c?.id,{}); return json({ok:true,case:publicCase(c)},201);
+    const b=await readJson(request);const customerId=cleanText(b.customer_id,100),siteId=cleanText(b.site_id,100),inquiryId=cleanText(b.inquiry_id,100),title=cleanText(b.title,120);
+    if(!uuidValid(customerId)||(siteId&&!uuidValid(siteId))||(inquiryId&&!uuidValid(inquiryId)))return json({ok:false,error:'VALIDATION_ERROR'},400);
+    if(!title)return json({ok:false,error:'TITLE_REQUIRED'},400);
+    return atomicProductionResult(env,'landscape_case_create_r4',{p_tenant:actor.tenant_id,p_actor:actor.user_id,p_customer:customerId,p_site:siteId||null,p_site_name:cleanText(b.site_name,120),p_title:title,p_category:cleanText(b.category,80),p_timing:cleanText(b.desired_timing,80),p_request:cleanText(b.customer_request,1000),p_inquiry:inquiryId||null},'case');
   }
 
   const caseMatch = pathname.match(new RegExp(`^${API_BASE}/cases/([^/]+)(?:/(.*))?$`));
@@ -848,7 +853,7 @@ async function handleProduction(request, env, pathname, actor) {
 
   if(tail==='schedule'&&request.method==='POST'){
     if(!requireRole(actor,['owner']))return json({ok:false,error:'ROLE_DENIED'},403); const b=await readJson(request),start=cleanText(b.start_at,80),end=cleanText(b.end_at,80); if(!validHalfHour(start)||!validHalfHour(end)||Date.parse(start)<Date.now()||Date.parse(end)<=Date.parse(start)||!['survey','work','visit','followup'].includes(b.type||'work'))return json({ok:false,error:'SCHEDULE_TIME_INVALID'},400); const staff=Array.isArray(b.staff_ids)?[...new Set(b.staff_ids.map(x=>cleanText(x,100)))]:[];if(staff.length>20||staff.some(x=>!uuidValid(x)))return json({ok:false,error:'STAFF_INVALID'},400);
-    if(staff.length){const members=await supabaseFetch(env,'landscape_user_access',`?tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&active=eq.true&dpro_role=eq.staff&user_id=in.(${staff.map(encodeURIComponent).join(',')})&select=user_id`);if(staff.some(id=>!(members||[]).some(x=>x.user_id===id)))return json({ok:false,error:'STAFF_INVALID'},400);const existing=await supabaseFetch(env,'landscape_schedule_events',`?tenant_id=eq.${encodeURIComponent(actor.tenant_id)}&status=in.(tentative,confirmed,reschedule_requested)&start_at=lt.${encodeURIComponent(end)}&end_at=gt.${encodeURIComponent(start)}&select=staff_ids`);if((existing||[]).some(x=>(x.staff_ids||[]).some(id=>staff.includes(id))))return json({ok:false,error:'SCHEDULE_CONFLICT'},409);} const rows=await supabaseFetch(env,'landscape_schedule_events','',{method:'POST',body:JSON.stringify([{tenant_id:actor.tenant_id,case_id:c.id,type:cleanText(b.type||'work',30),start_at:start,end_at:end,status:'confirmed',staff_ids:staff}])}); const assigned=[...new Set([...(Array.isArray(c.assigned_staff_ids)?c.assigned_staff_ids:[]),...staff])]; await supabaseFetch(env,'landscape_cases',`?id=eq.${encodeURIComponent(c.id)}`,{method:'PATCH',body:JSON.stringify({assigned_staff_ids:assigned,updated_at:nowIso()})}); await auditProduction(env,actor,'schedule_create','schedule_event',rows?.[0]?.id,{case_id:c.id}); return json({ok:true,schedule:rows?.[0]},201);
+    return atomicProductionResult(env,'landscape_schedule_create_r4',{p_tenant:actor.tenant_id,p_actor:actor.user_id,p_case:c.id,p_type:b.type||'work',p_start:start,p_end:end,p_staff_ids:staff},'schedule');
   }
 
   if(tail==='work-log'&&request.method==='POST'){

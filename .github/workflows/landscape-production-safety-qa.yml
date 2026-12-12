@@ -19,3 +19,28 @@ jobs:
           node --check /tmp/landscape-worker.mjs
           node tools/landscape_production_safety_qa.mjs
           node tools/landscape_body_r1_qa.mjs
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local-fixture-only
+          POSTGRES_DB: landscape_qa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: local-fixture-only
+      PGDATABASE: landscape_qa
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 tools/landscape_atomic_db_qa.py

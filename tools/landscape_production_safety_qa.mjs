@@ -15,6 +15,8 @@ globalThis.fetch=async(url,init={})=>{
  assert.equal(u.origin,env.SUPABASE_URL,'real network forbidden');
  assert.ok(u.pathname.startsWith('/rest/v1/'),'unexpected external service');
  let out=[];
+ if(t==='landscape_schedule_create_r4'){const p=JSON.parse(init.body);assert.equal(p.p_tenant,tenant);assert.equal(p.p_actor,owner);assert.equal(p.p_case,c);return Response.json(!member?{ok:false,error:'STAFF_INVALID'}:conflict?{ok:false,error:'SCHEDULE_CONFLICT'}:{ok:true,schedule:{id:id(12)}})}
+ if(t==='landscape_case_create_r4'){const p=JSON.parse(init.body);assert.equal(p.p_tenant,tenant);assert.equal(p.p_actor,owner);assert.equal(p.p_customer,cust);return Response.json({ok:true,case:{...row,status:'inquiry'}})}
  if(t==='landscape_user_access'){if(q.has('user_id')&&q.get('user_id').startsWith('in.'))out=member?[{user_id:staff}]:[];else{const user=q.get('user_id')?.slice(3);if(roles.has(user))out=[{user_id:user,tenant_id:tenant,dpro_role:roles.get(user),customer_id:user===customer?cust:null,support_scoped:scope}];}}
  else if(t==='landscape_tenants')out=tenantActive?[{id:tenant}]:[];
  else if(t==='landscape_customers')out=[{id:cust,name:'架空'}];
@@ -56,4 +58,6 @@ await test('schedule cross-tenant or inactive staff denied',async()=>{member=fal
 await test('schedule conflict denied',async()=>{conflict=true;code(await req('/cases/'+c+'/schedule',{body:valid}),409,'SCHEDULE_CONFLICT');conflict=false});
 await test('valid schedule accepted in mock only',async()=>code(await req('/cases/'+c+'/schedule',{body:valid}),201));
 await test('past followup denied',async()=>code(await req('/cases/'+c+'/followup',{body:{candidate_date:'2000-01-01'}}),400,'FOLLOWUP_DATE_INVALID'));
+await test('case create uses atomic RPC and server tenant',async()=>{code(await req('/cases',{body:{customer_id:cust,site_name:'架空庭',title:'架空案件',tenant_id:other}}),201);assert.equal(calls.filter(x=>x.m==='POST').length,1);assert.equal(calls.at(-1).table,'landscape_case_create_r4')});
+await test('schedule writes only atomic RPC',async()=>{code(await req('/cases/'+c+'/schedule',{body:valid}),201);assert.equal(calls.filter(x=>x.m!=='GET').length,1);assert.equal(calls.at(-1).table,'landscape_schedule_create_r4')});
 console.log('TOTAL '+count+' PASS — mocked production worker; no live writes or LINE.');
