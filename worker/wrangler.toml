@@ -12,6 +12,8 @@ PHOTO_BUCKET = "dpro-landscape-exterior-private"
 PUBLIC_INQUIRY_GUARD = "turnstile"
 PRODUCTION_WRITE_ENABLED = "false"
 PUBLIC_INQUIRY_ENABLED = "false"
+LINE_WEBHOOK_ENABLED = "false"
+LINE_SEND_ENABLED = "false"
 
 [secrets]
 required = [ "SUPABASE_SECRET_KEY" ]

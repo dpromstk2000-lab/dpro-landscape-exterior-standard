@@ -17,3 +17,6 @@ main[data-owner-view="operations"] > [data-owner-panel]:not([data-owner-panel="o
 main[data-owner-view="recurring"] > [data-owner-panel]:not([data-owner-panel="recurring"]){display:none!important}
 main[data-owner-view="settings"] > [data-owner-panel]:not([data-owner-panel="settings"]){display:none!important}
 #landscapeOwnerSidebar nav a[aria-current=page]{background:#dceee3;color:#103c30}#ownerDashboardLinks .owner-quick-links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px}#ownerDashboardLinks a{display:flex;align-items:center;min-height:68px;border:1px solid #cbded0;border-radius:12px;background:#f3f8f4;color:#174d33;padding:16px;text-decoration:none;font-weight:750}#ownerDashboardLinks a:hover,#ownerDashboardLinks a:focus-visible{background:#dceee3;outline:2px solid #51765c}#ownerCasePickerPanel[hidden],#ownerDashboardLinks[hidden]{display:none!important}#ownerCasePickerPanel label{margin-top:0}main[data-owner-view] #notice:not([hidden]){margin-bottom:12px}#ownerCasePickerPanel select{max-width:680px}
+
+/* Respect native hidden semantics even when buttons/badges have explicit display rules. */
+[hidden]:not([hidden="until-found"]){display:none!important}

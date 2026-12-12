@@ -1,0 +1,110 @@
+name: LANDSCAPE production safety candidate QA
+on:
+  push:
+    branches: [landscape-production-safety-qa]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          cp worker/worker.js /tmp/landscape-worker.mjs
+          node --check /tmp/landscape-worker.mjs
+          node tools/landscape_production_safety_qa.mjs
+          node tools/landscape_body_r1_qa.mjs
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local-fixture-only
+          POSTGRES_DB: landscape_qa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: local-fixture-only
+      PGDATABASE: landscape_qa
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 tools/landscape_atomic_db_qa.py
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright==1.57.0 pymupdf==1.26.6
+      - name: Exclude unrelated Microsoft apt source on ephemeral QA runner
+        run: |
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import re
+          from urllib.parse import urlsplit
+
+          def microsoft_prod(value):
+              u = urlsplit(value)
+              return u.hostname == "packages.microsoft.com" and u.path.rstrip("/") == "/ubuntu/24.04/prod"
+
+          paths = [Path("/etc/apt/sources.list")]
+          paths += sorted(Path("/etc/apt/sources.list.d").glob("*.list"))
+          paths += sorted(Path("/etc/apt/sources.list.d").glob("*.sources"))
+          for path in paths:
+              if not path.is_file():
+                  continue
+              old = path.read_text()
+              if path.suffix == ".sources":
+                  def filter_stanza(match):
+                      stanza = match.group(0)
+                      uris = re.search(r"(?im)^URIs:[ \t]*([^\n]*(?:\n[ \t]+[^\n]*)*)", stanza)
+                      if not uris:
+                          return stanza
+                      values = uris.group(1).split()
+                      keep = [v for v in values if not microsoft_prod(v)]
+                      if len(keep) == len(values):
+                          return stanza
+                      if not keep:
+                          return ""
+                      return stanza[:uris.start()] + "URIs: " + " ".join(keep) + stanza[uris.end():]
+                  new = re.sub(r"(?:[^\n]+\n?)+", filter_stanza, old)
+              else:
+                  def filter_line(line):
+                      if not re.match(r"^\s*deb(?:-src)?\s", line):
+                          return line
+                      urls = re.findall(r"https?://[^\s#]+", line)
+                      return "# QA runner only: " + line if any(microsoft_prod(v) for v in urls) else line
+                  new = "".join(filter_line(line) for line in old.splitlines(keepends=True))
+              if old != new:
+                  path.write_text(new)
+                  print("Excluded unrelated Microsoft Ubuntu 24.04 prod source:", path)
+          PY
+      - run: python -m playwright install --with-deps chromium
+      - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+      - run: python tools/prepare_landscape_r4_pages.py
+      - run: python tools/landscape_r13c_qa.py
+      - run: python tools/landscape_body_r1_browser.py
+      - run: python tools/landscape_owner_production_ui_qa.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: landscape-body-r1-regression
+          path: landscape-r13c-evidence/
