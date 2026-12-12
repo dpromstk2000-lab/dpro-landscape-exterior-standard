@@ -1,0 +1,7 @@
+# R4 approved production safe reflection — 2026-12-12
+Approved scope: SQL and existing Worker only; not tenant activation, not GitHub Pages/main merge.
+QA source: 5344e6598456195fdbfb6243b16701a915ecfb4d; workflow run 48926259340, all three jobs success.
+Supabase migration: 20261212034702 / landscape_r4_safe_schema_5344e659. Applied all four tested SQL candidates with pre/post conditions. Live catalog: 21 tables, 21 RLS, 0 broad anon/authenticated grants, 7 invoker RPCs service-role-only, 0 tenants/memberships/cases/photo objects.
+Worker: dpro-landscape-exterior-core, active version 111 b14c50e9-129d-41ae-81c2-b38d212cfa3e (100%); deployment 3c52a048-c99e-49bb-9c0e-005d128794fc. Source worker blob 907758447e7cd8e8fd1218be938ef115f53784db.
+Previous version 110 7205ce70-604b-4f10-8276-deb0ef70c772 retained. Rollback if required: deploy previous Worker version after confirming settings, without force; additive SQL left intact with writes off, no destructive rollback without approval. Existing secret binding retained, no secret values copied. All four write/inquiry/LINE flags false. Public DEMO unchanged, main unchanged, no new infrastructure.
+Public API direct reachability from assistant unavailable (DNS); dedicated read-only workflow added in this branch. Pending actual public HTTP result, real tenant auth, storage roundtrip and tenant acceptance; common QA47 and revised FINAL LOCK not complete. Do not enable writes or LINE. Existing contract-free standard remains in protected state.

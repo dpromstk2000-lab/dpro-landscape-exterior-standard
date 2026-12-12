@@ -1,0 +1,14 @@
+name: LANDSCAPE R4 live read-only safety check
+on:
+  push:
+    branches: [landscape-r4-live-safety-check]
+    paths: ['.github/workflows/landscape-r4-live-safety.yml', 'tools/landscape_live_readonly_qa.py']
+permissions:
+  contents: read
+jobs:
+  live-read-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 tools/landscape_live_readonly_qa.py
