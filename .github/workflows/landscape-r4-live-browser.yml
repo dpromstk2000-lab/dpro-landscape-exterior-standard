@@ -1,0 +1,62 @@
+name: LANDSCAPE R4 live browser safety check
+on:
+  push:
+    branches: [landscape-r4-live-safety-check]
+    paths: ['.github/workflows/landscape-r4-live-browser.yml', 'tools/landscape_live_browser_qa.py']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright==1.57.0
+      - name: Exclude unrelated Microsoft apt source on ephemeral QA runner
+        run: |
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import re
+          from urllib.parse import urlsplit
+
+          def microsoft_prod(value):
+              u = urlsplit(value)
+              return u.hostname == "packages.microsoft.com" and u.path.rstrip("/") == "/ubuntu/24.04/prod"
+
+          paths = [Path("/etc/apt/sources.list")]
+          paths += sorted(Path("/etc/apt/sources.list.d").glob("*.list"))
+          paths += sorted(Path("/etc/apt/sources.list.d").glob("*.sources"))
+          for path in paths:
+              if not path.is_file():
+                  continue
+              old = path.read_text()
+              if path.suffix == ".sources":
+                  def filter_stanza(match):
+                      stanza = match.group(0)
+                      uris = re.search(r"(?im)^URIs:[ \t]*([^\n]*(?:\n[ \t]+[^\n]*)*)", stanza)
+                      if not uris:
+                          return stanza
+                      values = uris.group(1).split()
+                      keep = [v for v in values if not microsoft_prod(v)]
+                      if len(keep) == len(values):
+                          return stanza
+                      if not keep:
+                          return ""
+                      return stanza[:uris.start()] + "URIs: " + " ".join(keep) + stanza[uris.end():]
+                  new = re.sub(r"(?:[^\n]+\n?)+", filter_stanza, old)
+              else:
+                  def filter_line(line):
+                      if not re.match(r"^\s*deb(?:-src)?\s", line):
+                          return line
+                      urls = re.findall(r"https?://[^\s#]+", line)
+                      return "# QA runner only: " + line if any(microsoft_prod(v) for v in urls) else line
+                  new = "".join(filter_line(line) for line in old.splitlines(keepends=True))
+              if old != new:
+                  path.write_text(new)
+                  print("Excluded unrelated Microsoft Ubuntu 24.04 prod source:", path)
+          PY
+      - run: python -m playwright install --with-deps chromium
+      - run: python tools/landscape_live_browser_qa.py
