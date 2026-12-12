@@ -118,4 +118,46 @@ assert sum(x["ok"] for x in approvals)==1,approvals
 assert [x["error"] for x in approvals if not x["ok"]]==["COMPLETION_STATE_INVALID"]
 assert psql(f"select status from {sc}.landscape_cases where id='{cid}';")=="completed"
 print("PASS concurrent approval exactly once")
-print("TOTAL 13 PostgreSQL transaction check groups PASS")
+print("Subtotal 13 PostgreSQL transaction check groups PASS")
+
+psql(Path("sql-candidates/landscape_r4_owner_management.sql").read_text())
+def manage(action,data,actor=O,case_id=None,target=None):
+    def uuidarg(v):return "'"+v+"'" if v else "null"
+    payload=json.dumps(data,ensure_ascii=False).replace("'","''")
+    return f"select {sc}.landscape_owner_write_r4('{T}','{actor}','{action}',{uuidarg(case_id)},{uuidarg(target)},'{payload}'::jsonb);"
+assert psql(f"select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='{sc}' and c.relname in ('landscape_maintenance','landscape_costs') and c.relrowsecurity and not has_table_privilege('anon',c.oid,'SELECT') and not has_table_privilege('authenticated',c.oid,'SELECT');")=="2"
+assert psql(f"select has_function_privilege('anon','{sc}.landscape_owner_write_r4(uuid,uuid,text,uuid,uuid,jsonb)','EXECUTE');")=="f"
+assert result(manage("company",{"name":"denied"},actor=S))["error"]=="ROLE_DENIED"
+assert result(manage("company",{"name":"denied"},actor=O2))["error"]=="ROLE_DENIED"
+print("PASS management RPC privileges and RLS")
+assert result(manage("company",{"name":"new company","phone":"00000000000","hours":"9-17"}))["company"]["name"]=="new company"
+assert result(manage("customer",{"name":"new customer","phone":"00000000000","address":"fixture"}))["customer"]["address"]=="fixture"
+assert result(manage("customer",{"name":"bad","phone":"x","address":"fixture"}))["error"]=="CUSTOMER_VALIDATION"
+print("PASS company and customer persistence")
+assert result(manage("staff_edit",{"name":"test","job":"work","active":False},target=S))["error"]=="STAFF_HAS_SCHEDULE"
+assert result(manage("staff_edit",{"name":"test","job":"work","active":True},target=S2))["error"]=="STAFF_NOT_FOUND"
+assert result(manage("staff_edit",{"name":"test","job":"work","active":True},target=O))["error"]=="STAFF_NOT_FOUND"
+assert result(manage("staff_edit",{"name":"test","job":"work","active":True},target=S))["staff"]["name"]=="test"
+print("PASS existing staff-only edits and scheduled staff guard")
+today=psql("select (clock_timestamp() at time zone 'Asia/Tokyo')::date;")
+data={"category":"pruning","interval_months":3,"next_date":today,"note":"fixture"}
+m=result(manage("maintenance",data,case_id=cid))["maintenance"]
+assert result(manage("maintenance",{**data,"next_date":"2000-01-01"},case_id=cid))["error"]=="MAINTENANCE_VALIDATION"
+assert result(manage("maintenance",{**data,"next_date":"2026-02-30"},case_id=cid))["error"]=="MAINTENANCE_VALIDATION"
+assert result(manage("maintenance_complete",{"expected_date":today},case_id=cid,target=m["id"]))["maintenance"]["next_date"]>today
+assert result(manage("maintenance_complete",{"expected_date":today},case_id=cid,target=m["id"]))["error"]=="MAINTENANCE_STALE"
+assert result(manage("maintenance_stop",{},case_id=cid,target=m["id"]))["maintenance"]["status"]=="stopped"
+print("PASS recurring maintenance due date, stale replay and stop")
+cost={"category":"material","date":today,"amount_yen":3000,"note":"fixture"}
+assert result(manage("cost",cost,case_id=cid))["cost"]["amount_yen"]==3000
+assert result(manage("cost",{**cost,"amount_yen":-1},case_id=cid))["error"]=="COST_VALIDATION"
+assert result(manage("cost",cost,case_id=uid(99)))["error"]=="CASE_NOT_FOUND"
+assert result(manage("cost",cost,case_id=cid,actor=CU))["error"]=="ROLE_DENIED"
+print("PASS cost validation and role/case isolation")
+psql(f"""create function {sc}.qa_fail_audit() returns trigger language plpgsql as 'begin raise exception ''QA_INDUCED'';end;';
+create trigger qa_fail_audit before insert on {sc}.landscape_audit_events for each row execute function {sc}.qa_fail_audit();""")
+assert "QA_INDUCED" in psql("set role service_role;"+manage("cost",cost,case_id=cid),fail=True)
+assert psql(f"select count(*) from {sc}.landscape_costs;")=="1"
+psql(f"drop trigger qa_fail_audit on {sc}.landscape_audit_events;drop function {sc}.qa_fail_audit();")
+print("PASS owner management atomic audit rollback")
+print("TOTAL 19 PostgreSQL transaction check groups PASS")
