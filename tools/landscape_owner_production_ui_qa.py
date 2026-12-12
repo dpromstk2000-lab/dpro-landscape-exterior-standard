@@ -130,7 +130,8 @@ with sync_playwright() as p:
   print(f'PASS production reset UI and API guard {width}px',flush=True)
   enabled=False
   pg.goto(BASE+'owner.html')
-  expect(pg.locator('#detail > h3')).to_have_text('検証案件')
+  expect(pg.locator('#detail > h3:first-child')).to_have_text('検証案件')
+  expect(pg.locator('#detail > h3:first-child')).to_be_visible()
   assert not pg.locator('#ownerDashboardLinks').is_visible()
   assert not pg.locator('#ownerDirectory').is_visible()
   assert not pg.locator('#ownerSettings').is_visible()
